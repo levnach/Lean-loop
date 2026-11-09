@@ -53,12 +53,47 @@ verification in the fork `levnach/z3`, one pull request per iteration.
    `https://levnach.github.io/z3/reports/pr-N.html`, with an index at `/`.
    Corresponding upstream reports use `reports/upstream/pr-N.html`.
 
+## Upstream batches
+
+`run_until_upstream.sh` runs iterations one at a time and submits the fork's
+work to `Z3Prover/z3` as one pull request (`upstream.sh`) when an iteration
+stops at a ready C++ PR (left unmerged on the fork; the batch is the fork's
+`master` plus that PR's commits), or when the fork's `master` carries
+`UPSTREAM_BATCH_MAX` (15) loop commits that are not upstream yet.
+
+1. **Batch branch** `lean-certificates-YYYYMMDD` on the fork, checked to
+   merge with upstream `master` without conflicts.
+2. **Verification on ripper** (`tools/ripper_verify.sh`, in a fresh clone
+   `~/dev/lean-batch-YYYYMMDD` holding upstream `master` merged with the
+   branch, and a fresh z3test): Release build, `test-z3`, the certificate and
+   z3test proof tests, `scripts/tests`, the Lean matrices, the Lean
+   reconstruction suite and its slow tier (found by parsing the tests), and
+   the SMT2 regressions, one Lean-using command at a time. ripper is woken
+   if it does not answer. `tools/verify_summary.py` turns the log into the
+   PR's table: a test that fails is rerun alone once; failures known from
+   upstream are accepted with a note; anything else stops the batch.
+3. **Description** by the `upstream_writer` agent, in the style of the
+   previous one; the driver inserts the verification table.
+4. **Pull request** from the fork's branch to `Z3Prover/z3`, recorded in
+   `state/UPSTREAM_PR` and `state/HISTORY.md`; the runner then stops.
+
+On the next start, the runner checks that pull request: while it is open it
+does not start; once merged it closes the fork's C++ PR as superseded,
+records the merge, and continues (the next rebase drops the squashed
+commits). Batch artifacts: `state/upstream/<branch>/` (verification log and
+table, fork PR texts, description, `upstream.log`); runner log
+`logs/run_until_upstream.log`, batch output `logs/upstream.out`.
+`./upstream.sh --dry-run` runs a batch without pushing it or opening the PR.
+
 ## Running
 
     ./loop.sh -n 2            # two iterations (two PRs)
     ./loop.sh --start 5 -n 1  # explicit iteration number
     ./loop.sh --skip-build    # reuse the existing build
-    ./run_until_cpp.sh        # stop at a ready C++ PR, without merging it
+    nohup caffeinate -is ./run_until_upstream.sh >> logs/run_until_upstream.console.out 2>&1 &
+                              # iterate; open the upstream PR at C++ or 15 commits
+    ./upstream.sh --dry-run   # verify and describe the current batch, no PR
+    ./run_until_cpp.sh        # (older) stop at a ready C++ PR, open nothing upstream
     ./loop.sh --start 5 --resume --stop-on-cpp  # retry publication, reusing a draft
 
 Loop helper tests: `python3 -m unittest discover -s tests`.
@@ -77,8 +112,10 @@ Results: `state/HISTORY.md`, `state/BACKLOG.md`, `state/iter-NNN/*`.
 - Sub-agents run headless with an explicit tool allowlist
   (`AGENT_ALLOWED_TOOLS` in `config.env`): git without push, python3, cmake,
   ninja, Lean tools, read-only `gh` queries, text utilities.
-- The clone's `upstream` remote has pushing disabled; nothing in the loop can
-  write to `Z3Prover/z3`.
+- The clone's `upstream` remote has pushing disabled; nothing in the loop
+  pushes to `Z3Prover/z3`. The only write there is `upstream.sh` opening one
+  pull request per batch from the fork's branch, after its verification on
+  ripper passed; the agents cannot open pull requests.
 - The agents never see `--dangerously-skip-permissions`.
 - `tools/watchdog.py` kills orphaned, oversized, or overdue `lean` and loop-built
   `z3` processes (limits in `config.env`, kills in `state/watchdog.log`); it
@@ -88,9 +125,11 @@ Results: `state/HISTORY.md`, `state/BACKLOG.md`, `state/iter-NNN/*`.
 
     config.env   settings (fork, gating workflows, timeouts, allowlist)
     loop.sh      driver
+    run_until_upstream.sh  runner: iterations, then an upstream batch
+    upstream.sh  one upstream batch: branch, ripper verification, PR
     lib.sh       helpers (agents, rebase, build, CI wait, pages)
     prompts/     one prompt per role: implementer, reviewer, integrator,
-                 ci_fixer, reporter, rebaser
+                 ci_fixer, reporter, rebaser, upstream_writer
     tools/       prompt rendering, CI status, report rendering/linking, site index,
                  process watchdog
     tests/       report rendering and draft-publication flow regressions
