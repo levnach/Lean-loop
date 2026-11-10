@@ -53,15 +53,20 @@ for path in sorted(pathlib.Path(sys.argv[1]).glob("test_proof_to_lean*.py")):
         if not isinstance(cls, ast.ClassDef):
             continue
         for fn in cls.body:
-            if isinstance(fn, ast.FunctionDef) and any(
-                    (isinstance(d, ast.Attribute) and d.attr == "slow") or (isinstance(d, ast.Name) and d.id == "slow")
-                    for d in fn.decorator_list):
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            # The decorator is written @lean_test_support.slow("reason"): a Call around the name.
+            names = [d.func if isinstance(d, ast.Call) else d for d in fn.decorator_list]
+            if any((isinstance(d, ast.Attribute) and d.attr == "slow") or (isinstance(d, ast.Name) and d.id == "slow")
+                   for d in names):
                 print(f"{path.stem}.{cls.name}.{fn.name}")
 EOF
 )
 echo "SLOW TESTS | ${#SLOW[@]} | ${SLOW[*]}" >> "$LOG"
 if (( ${#SLOW[@]} )); then
     step "Slow tier (\`Z3_LEAN_SLOW_TESTS=1\`)" env -C examples/python Z3_LEAN_SLOW_TESTS=1 python3 -m unittest "${SLOW[@]}"
+else  # the suite always has slow tests; finding none means the discovery above broke
+    step "Slow tier (\`Z3_LEAN_SLOW_TESTS=1\`)" sh -c 'echo "no test decorated with lean_test_support.slow was found" >&2; exit 1'
 fi
 step "SMT2 regression corpus (\`z3test/regressions/smt2\`)" python3 "$Z3TEST/scripts/test_benchmarks.py" "$BUILD/z3" "$Z3TEST/regressions/smt2"
 say "DONE"

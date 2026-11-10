@@ -56,6 +56,8 @@ ripper_up() {
     return 1
 }
 
+# Remote jobs start as "cd DIR || exit 1; setsid nohup JOB > F 2>&1 < /dev/null &": with "cd DIR && ... &"
+# the whole list runs in a background subshell that keeps ssh's output open, and ssh waits for the job.
 # remote_wait LOG MARKER PATTERN MAX_MIN: waits until the remote LOG contains MARKER; fails if the
 # process matching PATTERN (pgrep -f; write it as "[v]erify.sh" so that it cannot match the
 # checking shell's own command line) is gone without it, or after MAX_MIN minutes. Tolerates ssh outages
@@ -146,7 +148,7 @@ EOF
 read -r _ PREVIEW_SHA RIPPER_UPSTREAM_SHA Z3TEST_SHA < <(grep '^PREVIEW ' "$BDIR/ripper-setup.log") \
     || fail "the ripper setup did not report the merge preview (see $BDIR/ripper-setup.log)"
 scp -q -o ConnectTimeout=40 "$VERIFY_SCRIPT" "$RIPPER_HOST:$RDIR/verify.sh" || fail "could not copy the verify script to ripper"
-rssh "cd ~/$RDIR && setsid nohup bash verify.sh \$HOME/$RDIR > console.out 2>&1 < /dev/null & echo started" > /dev/null \
+rssh "cd ~/$RDIR || exit 1; setsid nohup bash verify.sh \$HOME/$RDIR > console.out 2>&1 < /dev/null & echo started" > /dev/null \
     || fail "could not start the verification on ripper"
 log "verifying merge ${PREVIEW_SHA:0:9} (upstream ${RIPPER_UPSTREAM_SHA:0:9} + batch) on ripper; log ~/$RDIR/out/verify.log"
 remote_wait "~/$RDIR/out/verify.log" '^===== .* DONE$' "[v]erify.sh .*$RDIR" "$VERIFY_TIMEOUT_MIN" \
@@ -172,7 +174,7 @@ done < rerun.txt
 echo "RERUNS DONE" >> out/rerun.log
 EOF
     scp -q -o ConnectTimeout=40 "$BDIR/rerun.txt" "$BDIR/rerun.sh" "$RIPPER_HOST:$RDIR/" || fail "could not copy the rerun list to ripper"
-    rssh "cd ~/$RDIR && setsid nohup bash rerun.sh \$HOME/$RDIR > /dev/null 2>&1 < /dev/null & echo started" > /dev/null \
+    rssh "cd ~/$RDIR || exit 1; setsid nohup bash rerun.sh \$HOME/$RDIR > /dev/null 2>&1 < /dev/null & echo started" > /dev/null \
         || fail "could not start the reruns on ripper"
     remote_wait "~/$RDIR/out/rerun.log" '^RERUNS DONE$' "[r]erun.sh .*$RDIR" 120 || fail "the reruns on ripper did not finish"
     scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/rerun.log" "$RIPPER_HOST:$RDIR/out/rerun.out" "$BDIR/" || fail "could not copy the rerun results"
