@@ -3,7 +3,7 @@
 #
 # Each iteration: rebase the fork's master onto upstream master -> build -> implementer agent
 # -> reviewer agent -> integrator agent -> draft PR -> publish and link its HTML report
-# -> draft PR -> HTML report alongside the gate (local gate, or GitHub CI) -> ready PR
+# -> draft PR -> HTML report alongside the local gate (tests on this machine) -> ready PR
 # -> squash-merge -> refresh the report in the background while the next iteration starts.
 set -euo pipefail
 
@@ -19,7 +19,7 @@ PAGES_DIR="$LOOP_DIR/pages"
 STATE_DIR="$LOOP_DIR/state"
 BUILD_DIR="$REPO_DIR/build"
 AGENT_ALLOWED_TOOLS+=",Bash($BUILD_DIR/z3:*),Bash($BUILD_DIR/test-z3:*),Bash($REPO_DIR/scripts/check_lean.sh:*)"
-export LOOP_DIR REPO_DIR Z3TEST_DIR PAGES_DIR STATE_DIR BUILD_DIR BUILD_JOBS FORK UPSTREAM BASE_BRANCH MAX_CI_FIX_ATTEMPTS \
+export LOOP_DIR REPO_DIR Z3TEST_DIR PAGES_DIR STATE_DIR BUILD_DIR BUILD_JOBS FORK UPSTREAM BASE_BRANCH \
        LEAN_MEM_LIMIT_MB LEAN_TIME_LIMIT_MIN Z3_MEM_LIMIT_MB Z3_TIME_LIMIT_MIN
 mkdir -p "$STATE_DIR" "$LOOP_DIR/logs"
 
@@ -153,60 +153,27 @@ run_iteration() {
         return 0
     fi
 
-    # 5. Gate, alongside the HTML report. The local gate (documentation/Python/Lean-only changes)
-    # and the reporter both only read the checkout and write under ITER_DIR, so they run at the
-    # same time; GitHub CI already runs on the draft while the reporter works. The PR becomes
-    # ready once its report is published, and the merge waits for the gate.
-    local attempt=0 unrelated=0 rc outcome gate="github" gate_pid="" gate_rc=0
-    if local_gate_applies; then
-        gate="local"
-        log "change touches only local-gate paths; running the local gate alongside the HTML report instead of waiting for GitHub CI"
-        ( run_local_gate ) & gate_pid=$!
-    fi
+    # 5. Local gate, alongside the HTML report. The fork runs no GitHub workflows, so the tests on
+    # this machine decide the merge; ripper verifies the whole batch before it goes upstream
+    # (upstream.sh). The gate and the reporter both only read the checkout and write under
+    # ITER_DIR, so they run at the same time. The PR becomes ready once its report is published,
+    # and the merge waits for the gate.
+    local gate_pid gate_rc=0
+    log "running the local gate alongside the HTML report"
+    ( run_local_gate ) & gate_pid=$!
     if ! finish_pr_with_report; then
-        [[ -z "$gate_pid" ]] || wait "$gate_pid" || true
+        wait "$gate_pid" || true
         fail_iteration "could not publish PR and HTML report for $BRANCH; any draft is left for retry with --resume"; return 1
     fi
-    if [[ "$gate" == local ]]; then
-        wait "$gate_pid" || gate_rc=$?
-        if (( gate_rc != 0 )); then
-            ghf pr comment "$PR_NUMBER" --body-file "$ITER_DIR/LOCAL_GATE.md" >/dev/null || true
-            fail_iteration "local gate failed for PR #$PR_NUMBER (see $ITER_DIR/local-gate.log); PR left open"; return 1
-        fi
-        log "local gate passed for PR #$PR_NUMBER (log: $ITER_DIR/local-gate.log)"
+    wait "$gate_pid" || gate_rc=$?
+    if (( gate_rc != 0 )); then
         ghf pr comment "$PR_NUMBER" --body-file "$ITER_DIR/LOCAL_GATE.md" >/dev/null || true
-    else
-    while :; do
-        rc=0
-        wait_for_ci "$PR_NUMBER" "$ITER_DIR/ci-$attempt.json" || rc=$?
-        (( rc == 0 )) && break
-        (( rc == 2 )) && { fail_iteration "CI did not finish within $CI_TIMEOUT_MIN minutes for PR #$PR_NUMBER"; return 1; }
-        attempt=$((attempt + 1))
-        (( attempt > MAX_CI_FIX_ATTEMPTS )) && { fail_iteration "CI still failing after $MAX_CI_FIX_ATTEMPTS fix attempts; PR #$PR_NUMBER left open"; return 1; }
-        collect_ci_failures "$ITER_DIR/ci-$((attempt - 1)).json" "$ITER_DIR/ci-failures-$attempt.txt"
-        CI_ATTEMPT=$attempt CI_STATUS_FILE="$ITER_DIR/ci-$((attempt - 1)).json" CI_FAILURES_FILE="$ITER_DIR/ci-failures-$attempt.txt"
-        export CI_ATTEMPT CI_STATUS_FILE CI_FAILURES_FILE
-        run_agent ci_fixer || log "ci_fixer exited with an error"
-        commit_leftovers ci_fixer
-        outcome=$(grep -m1 '^OUTCOME:' "$ITER_DIR/CI_FIX_$attempt.md" 2>/dev/null | awk '{print $2}' || true)
-        log "CI fix attempt $attempt: ${outcome:-no outcome recorded}"
-        python3 "$LOOP_DIR/tools/report_body.py" "$ITER_DIR/PR_BODY.md" "$REPORT_URL" \
-            "https://github.com/$FORK/blob/$PAGES_BRANCH/reports/pr-$PR_NUMBER.html" \
-            || { fail_iteration "could not retain the HTML report link after CI fix $attempt"; return 1; }
-        ghf pr edit "$PR_NUMBER" --body-file "$ITER_DIR/PR_BODY.md" >/dev/null \
-            || { fail_iteration "could not update the PR description after CI fix $attempt"; return 1; }
-        case "$outcome" in
-            FIXED) repo_git push -q origin "$BRANCH" --force-with-lease ;;
-            UNRELATED) unrelated=1; break ;;
-            *) fail_iteration "CI fixer gave up on PR #$PR_NUMBER (left open for a human)"; return 1 ;;
-        esac
-    done
-    fi  # gate
+        fail_iteration "local gate failed for PR #$PR_NUMBER (see $ITER_DIR/local-gate.log); PR left open"; return 1
+    fi
+    log "local gate passed for PR #$PR_NUMBER (log: $ITER_DIR/local-gate.log)"
+    ghf pr comment "$PR_NUMBER" --body-file "$ITER_DIR/LOCAL_GATE.md" >/dev/null || true
 
     # 6. Merge (driver only).
-    if (( unrelated )); then
-        ghf pr comment "$PR_NUMBER" --body "$(printf 'Merging with failing checks that the CI fixer judged unrelated to this change; evidence in the PR description section "CI fix %s".\n' "$attempt")" >/dev/null
-    fi
     ghf pr merge "$PR_NUMBER" --squash --delete-branch --subject "$PR_TITLE (#$PR_NUMBER)" --body-file "$ITER_DIR/PR_BODY.md" \
         || { fail_iteration "merge of PR #$PR_NUMBER failed"; return 1; }
     sleep 5
@@ -224,7 +191,7 @@ run_iteration() {
     export REPORT_URL
     printf '| %s | %s | [#%s](%s) %s | %s | %s | %s |\n' \
         "$ITER" "$(date '+%Y-%m-%d %H:%M')" "$PR_NUMBER" "$PR_URL" "$PR_TITLE" "$MERGE_SHA" \
-        "$([[ $gate == local ]] && echo "local gate" || echo "fix rounds: $attempt")" "$REPORT_URL" >> "$STATE_DIR/HISTORY.md"
+        "local gate" "$REPORT_URL" >> "$STATE_DIR/HISTORY.md"
     refresh_merged_report_async
     log "=== iteration $ITER merged PR #$PR_NUMBER; the report at $REPORT_URL is being refreshed in the background ==="
 }

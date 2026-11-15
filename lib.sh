@@ -229,15 +229,6 @@ build_z3() {
     (cd "$REPO_DIR" && ./scripts/check_lean.sh > "$ITER_DIR/lean-build.log" 2>&1) || die "Lean project build failed; see $ITER_DIR/lean-build.log"
 }
 
-# local_gate_applies: succeeds when every file the branch changes matches LOCAL_GATE_PATHS.
-local_gate_applies() {
-    local base files
-    base=$(repo_git merge-base "origin/$BASE_BRANCH" HEAD) || return 1
-    files=$(repo_git diff --name-only "$base" HEAD)
-    [[ -n "$files" ]] || return 1
-    ! grep -Eqv "$LOCAL_GATE_PATHS" <<< "$files"
-}
-
 # _gate_step NAME COMMAND...: runs one local gate step in the clone with the loop environment,
 # appends its output to $GATE_LOG and a table row to GATE_ROWS; sets GATE_RC=1 on failure.
 _gate_step() {
@@ -251,13 +242,22 @@ _gate_step() {
     fi
 }
 
-# run_local_gate: the steps of the CI job that exercise the loop's work (Python example tests,
-# z3test proof script tests, the Lean-certified Boolean and QF_LRA matrices), run on this machine
-# against the current build. Writes ITER_DIR/local-gate.log and ITER_DIR/LOCAL_GATE.md. Returns 0 on pass.
+# run_local_gate: the gate every loop PR passes before its merge, on this machine: the z3 build
+# (when the change touches build inputs), scripts/tests, and the steps of the CI job that exercise the loop's work
+# (Python example tests, z3test proof script tests, the Lean-certified Boolean and QF_LRA
+# matrices). The fork runs no GitHub workflows; ripper verifies the batch before it goes upstream.
+# Writes ITER_DIR/local-gate.log and ITER_DIR/LOCAL_GATE.md. Returns 0 on pass.
 run_local_gate() {
     GATE_LOG="$ITER_DIR/local-gate.log" GATE_ROWS="" GATE_RC=0
     local art="$ITER_DIR/local-gate-artifacts" matrix="$ITER_DIR/local-gate-matrix.jsonl" lean="$Z3TEST_DIR/regressions/proofs/lean"
     : > "$GATE_LOG"; rm -rf "$art" "$matrix"
+    # Rebuild only when the change can affect the build: every build re-links z3 (CMake tracks
+    # .git/logs/HEAD), and the reporter may be running that binary at the same time.
+    if repo_git diff --name-only "$(repo_git merge-base "origin/$BASE_BRANCH" HEAD)" HEAD \
+        | grep -Eq '^(src/|cmake/|scripts/[^/]*\.py$)|(^|/)CMakeLists\.txt$|\.cmake$'; then
+        _gate_step "z3 build" cmake --build "$BUILD_DIR" --parallel "$BUILD_JOBS"
+    fi
+    _gate_step "scripts tests" python3 -m unittest discover -s scripts/tests -p 'test_*.py'
     _gate_step "Python example tests: certificate exporter" python3 -m unittest discover -s examples/python -p 'test_proof_certificate.py'
     _gate_step "Python example tests: Lean reconstruction" python3 -m unittest discover -s examples/python -p 'test_proof_to_lean*.py'
     _gate_step "z3test proof script tests" python3 -m unittest discover -s "$Z3TEST_DIR/scripts/proofs" -p 'test_proof*.py'
@@ -269,48 +269,13 @@ run_local_gate() {
         --lean-artifacts "$art" --out "$matrix" "$lean"/lra_*.smt2
     {
         printf '## Local gate\n\n'
-        printf 'This change touches only documentation, the Python examples, or the Lean project, so the loop merged it on its local gate instead of waiting for GitHub CI. The gate mirrors the steps of the `CI / Ubuntu build - cmake - releaseClang` job that exercise this work, run on the loop machine (%s) against the current Release build. GitHub CI still runs on `%s` after the merge.\n\n' \
-            "$(uname -s) $(uname -m)" "$BASE_BRANCH"
+        printf 'The fork runs no GitHub workflows, so the loop merges on its local gate: `scripts/tests` and the steps of the `CI / Ubuntu build - cmake - releaseClang` job that exercise this work, run on the loop machine (%s) against the Release build. The batch that carries this change is verified on ripper before it goes upstream, and upstream CI runs on that pull request.\n\n' \
+            "$(uname -s) $(uname -m)"
         printf '| step | result | time |\n| --- | --- | --- |\n%s\n' "$GATE_ROWS"
         printf 'Result: **%s**. Changed files:\n\n' "$([[ $GATE_RC == 0 ]] && echo pass || echo FAIL)"
         repo_git diff --name-only "$(repo_git merge-base "origin/$BASE_BRANCH" HEAD)" HEAD | sed 's/^/- `/; s/$/`/'
     } > "$ITER_DIR/LOCAL_GATE.md"
     return $GATE_RC
-}
-
-# wait_for_ci PR OUT: polls checks until the gating workflows finish. Returns 0 pass, 1 fail, 2 timeout.
-wait_for_ci() {
-    local pr="$1" out="$2" start=$SECONDS status
-    while :; do
-        ghf pr checks "$pr" --json name,state,bucket,workflow,link,startedAt,completedAt > "$out.raw" 2>/dev/null || true
-        status=$(python3 "$LOOP_DIR/tools/ci_status.py" "$out.raw" "$GATING_WORKFLOWS" \
-            "$(( (SECONDS - start) / 60 ))" "$CI_SETTLE_MIN" "$out")
-        case "$status" in
-            pass) log "CI passed for PR #$pr ($(jq -r .gating_total "$out") gating checks)"; return 0 ;;
-            fail) log "CI failed for PR #$pr: $(jq -r '.gating_failed | join(", ")' "$out")"; return 1 ;;
-        esac
-        if (( SECONDS - start > CI_TIMEOUT_MIN * 60 )); then
-            log "CI wait timed out after $CI_TIMEOUT_MIN minutes"; return 2
-        fi
-        log "CI pending for PR #$pr: $(jq -r .gating_pending "$out")/$(jq -r .gating_total "$out") gating checks still running"
-        sleep "$CI_POLL_SEC"
-    done
-}
-
-# collect_ci_failures STATUS_JSON OUT: tails of failed job logs.
-collect_ci_failures() {
-    local status="$1" out="$2" name link run job
-    : > "$out"
-    jq -r '.gating[] | select(.bucket == "fail" or .bucket == "cancel") | "\(.workflow) / \(.name)\t\(.link)"' "$status" |
-    while IFS=$'\t' read -r name link; do
-        printf '===== %s\n%s\n' "$name" "$link" >> "$out"
-        run=$(sed -n 's#.*/actions/runs/\([0-9]*\).*#\1#p' <<< "$link")
-        job=$(sed -n 's#.*/job/\([0-9]*\).*#\1#p' <<< "$link")
-        if [[ -n "$run" && -n "$job" ]]; then
-            ghf run view "$run" --job "$job" --log-failed 2>/dev/null | tail -n 400 >> "$out" || printf '(log unavailable)\n' >> "$out"
-        fi
-        printf '\n' >> "$out"
-    done
 }
 
 ensure_pages() {

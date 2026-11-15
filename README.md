@@ -29,19 +29,19 @@ verification in the fork `levnach/z3`, one pull request per iteration.
    claim a merge or completed CI. Only the driver pushes, opens, edits,
    merges, or comments. Commits to `gh-pages` take the `pages.lock` directory
    lock, since a background report refresh (step 9) may share the worktree.
-7. **Gate.** If every changed file matches `LOCAL_GATE_PATHS` (documentation,
-   the Python examples, the Lean project), the driver runs the local gate
-   instead of GitHub CI: the Python example tests, the z3test proof script
-   tests, and the Lean-certified Boolean and QF_LRA matrices, on this machine
-   (`state/iter-NNN/LOCAL_GATE.md`, also posted as a PR comment). It runs in
-   the background while the reporter works; the merge waits for both. Otherwise
-   the driver waits for the gating workflows (CI, Windows, OCaml,
-   WebAssembly, determinism). On failure the `ci_fixer` agent gets the failed
-   logs and either fixes (push, wait again), proves the failure unrelated with
-   evidence (merge anyway, with a PR comment), or gives up (PR left open, loop
-   stops). At most `MAX_CI_FIX_ATTEMPTS` rounds.
-8. **Merge.** Squash merge into the fork's `master`; the push triggers the
-   master CI as well.
+7. **Local gate.** The fork runs no GitHub workflows (Actions are disabled
+   there), so every loop PR is gated on this machine: `scripts/tests`, the
+   Python example tests, the z3test proof script tests, and the Lean-certified
+   Boolean and QF_LRA matrices, after a z3 rebuild when the change touches
+   build inputs (`state/iter-NNN/LOCAL_GATE.md`, also posted as a PR comment).
+   The gate runs in the background while the reporter works; the merge waits
+   for both. A failed gate leaves the PR open and stops the loop. ripper
+   verifies each batch before it goes upstream (below), and upstream CI runs
+   on that pull request. With `--stop-on-cpp` (the runners pass it) a PR that
+   changes C++ is not merged here: it is left ready on the fork and goes
+   upstream with the batch. Without the flag it merges on the local gate,
+   which runs no C++ unit tests.
+8. **Merge.** Squash merge into the fork's `master`.
 9. **Refresh report.** Update the same HTML page after merge with the actual
    merge and verification results. This runs in the background so that the
    next iteration starts right after the merge: the reporter works in a
@@ -123,13 +123,13 @@ Results: `state/HISTORY.md`, `state/BACKLOG.md`, `state/iter-NNN/*`.
 
 ## Layout
 
-    config.env   settings (fork, gating workflows, timeouts, allowlist)
+    config.env   settings (fork, timeouts, watchdog limits, allowlist)
     loop.sh      driver
     run_until_upstream.sh  runner: iterations, then an upstream batch
     upstream.sh  one upstream batch: branch, ripper verification, PR
-    lib.sh       helpers (agents, rebase, build, CI wait, pages)
+    lib.sh       helpers (agents, rebase, build, local gate, pages)
     prompts/     one prompt per role: implementer, reviewer, integrator,
-                 ci_fixer, reporter, rebaser, upstream_writer
+                 reporter, rebaser, upstream_writer
     tools/       prompt rendering, CI status, report rendering/linking, site index,
                  process watchdog
     tests/       report rendering and draft-publication flow regressions
