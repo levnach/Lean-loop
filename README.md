@@ -30,7 +30,8 @@ verification in the fork `levnach/z3`, one pull request per iteration.
    merges, or comments. Commits to `gh-pages` take the `pages.lock` directory
    lock, since a background report refresh (step 9) may share the worktree.
 7. **Local gate.** The fork runs no GitHub workflows (Actions are disabled
-   there), so every loop PR is gated on this machine: `scripts/tests`, the
+   there), so every loop PR is gated on this machine: the Lean script tests
+   (`scripts/tests/test_*lean*.py`), the
    Python example tests, the z3test proof script tests, and the Lean-certified
    Boolean and QF_LRA matrices, after a z3 rebuild when the change touches
    build inputs (`state/iter-NNN/LOCAL_GATE.md`, also posted as a PR comment).
