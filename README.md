@@ -11,25 +11,34 @@ verification in the fork `levnach/z3`, one pull request per iteration.
 2. **Build.** Incremental Release build of z3 with Python bindings in
    `repo/build`, plus the Lean project (`scripts/check_lean.sh`); z3test is
    updated.
-3. **Implementer agent** picks the next improvement (guided by
-   `doc/lean-proof-plan.md` and `state/BACKLOG.md`), implements and tests it,
-   commits on `loop/iter-N`, and writes `CHANGE_SUMMARY.md`.
-4. **Reviewer agent** reviews the diff read-only (soundness of the trust
+3. **Test generator agent** picks one gap (guided by `doc/lean-proof-plan.md`,
+   `state/BACKLOG.md`, `state/SCALE.md`, and the current focus in its prompt),
+   commits only tests that pin it (`examples/python/test_*.py`,
+   `examples/python/data/`, `lean_test_support.py`, `scripts/tests/`), and
+   writes `TESTS.md` and `PINNED_TESTS.txt` (at most `PINNED_TESTS_MAX` unittest
+   ids). The driver accepts the round only if nothing else changed and every
+   listed test fails or times out on the base build (`PINNED_base.md`, logs in
+   `pinned-base/`); otherwise it resets the branch and retries once.
+4. **Implementer agent** makes the pinned tests pass with the smallest sound
+   change (it may fix a wrong pinned test in place, never rename, drop, or
+   loosen one), commits on `loop/iter-N`, and writes `CHANGE_SUMMARY.md`.
+5. **Reviewer agent** reviews the diff read-only (soundness of the trust
    boundary first) and writes `REVIEW.md` with a verdict. Any repository
    change it makes is reverted.
-5. **Integrator agent** judges both the change and the review, fixes what the
+6. **Integrator agent** judges both the change and the review, fixes what the
    review found, re-verifies, and writes `PR_TITLE.txt` and `PR_BODY.md`
-   (or `ABORT.md`).
-6. **Driver and report.** Prepare an HTML copy of the PR description before
+   (or `ABORT.md`). The driver then reruns every pinned test (slow tests
+   enabled; `PINNED_head.md`) and fails the iteration unless each passes.
+7. **Driver and report.** Prepare an HTML copy of the PR description before
    creating a draft. Once GitHub assigns its number, the reporter writes the
-   high-level report while the gate (step 7) already runs. Publish
+   high-level report while the gate (step 8) already runs. Publish
    `reports/pr-N.html` on `gh-pages`, wait until the exact HTML is live, and
    add its links to the PR description before marking the draft ready.
    Publication failure leaves the draft for `--resume`. Open reports must not
    claim a merge or completed CI. Only the driver pushes, opens, edits,
    merges, or comments. Commits to `gh-pages` take the `pages.lock` directory
-   lock, since a background report refresh (step 9) may share the worktree.
-7. **Local gate.** The fork runs no GitHub workflows (Actions are disabled
+   lock, since a background report refresh (step 10) may share the worktree.
+8. **Local gate.** The fork runs no GitHub workflows (Actions are disabled
    there), so every loop PR is gated on this machine: the Lean script tests
    (`scripts/tests/test_*lean*.py`), the
    Python example tests, the z3test proof script tests, and the Lean-certified
@@ -42,8 +51,8 @@ verification in the fork `levnach/z3`, one pull request per iteration.
    changes C++ is not merged here: it is left ready on the fork and goes
    upstream with the batch. Without the flag it merges on the local gate,
    which runs no C++ unit tests.
-8. **Merge.** Squash merge into the fork's `master`.
-9. **Refresh report.** Update the same HTML page after merge with the actual
+9. **Merge.** Squash merge into the fork's `master`.
+10. **Refresh report.** Update the same HTML page after merge with the actual
    merge and verification results. This runs in the background so that the
    next iteration starts right after the merge: the reporter works in a
    detached worktree of the merge commit under `work/report-pr-N` with a
@@ -102,7 +111,7 @@ Loop helper tests: `python3 -m unittest discover -s tests`.
 An interrupted iteration (reboot, kill) can be continued: save the clone's
 diff as a patch under `state/iter-NNN/`, write `state/iter-NNN/RESUME_NOTE.md`
 describing it, and start the loop at that iteration; the note is rendered
-into the implementer prompt.
+into the implementer prompt (the test generator still runs first).
 
 Logs: `logs/loop.log` (everything), `state/iter-NNN/iteration.log`
 (per iteration), `state/iter-NNN/<role>.stream.log` (agent transcripts).
@@ -129,7 +138,7 @@ Results: `state/HISTORY.md`, `state/BACKLOG.md`, `state/iter-NNN/*`.
     run_until_upstream.sh  runner: iterations, then an upstream batch
     upstream.sh  one upstream batch: branch, ripper verification, PR
     lib.sh       helpers (agents, rebase, build, local gate, pages)
-    prompts/     one prompt per role: implementer, reviewer, integrator,
+    prompts/     one prompt per role: test_generator, implementer, reviewer, integrator,
                  reporter, rebaser, upstream_writer
     tools/       prompt rendering, CI status, report rendering/linking, site index,
                  process watchdog

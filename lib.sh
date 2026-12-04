@@ -192,6 +192,86 @@ commit_leftovers() {  # who
     fi
 }
 
+# Pinned tests: the test generator lists the tests it committed in ITER_DIR/PINNED_TESTS.txt,
+# one per line as `<directory> <unittest id>` (directory relative to the clone, for example
+# `examples/python test_proof_to_lean_wide.WideTests.test_chain_depth_16`). The driver keeps the
+# list it accepted as PINNED_TESTS.accepted.txt, so later agents cannot drop entries.
+PINNED_TEST_DIRS='^(examples/python|scripts/tests)$'
+# Files the test generator may add or change: tests, their data, and the shared test helper.
+TEST_GENERATOR_PATHS='^(examples/python/test_[^/]+\.py|examples/python/lean_test_support\.py|examples/python/data/.+|scripts/tests/.+)$'
+
+# read_pinned_tests FILE: prints the valid lines of FILE; returns 1 (with a reason on stdout)
+# when a line is malformed, the list is empty, or it exceeds PINNED_TESTS_MAX entries.
+read_pinned_tests() {
+    local file="$1" dir id rest n=0 out=""
+    [[ -s "$file" ]] || { echo "no $(basename "$file")"; return 1; }
+    while read -r dir id rest || [[ -n "$dir" ]]; do
+        [[ -z "$dir" || "$dir" == \#* ]] && continue
+        if [[ -n "$rest" || ! "$dir" =~ $PINNED_TEST_DIRS || ! "$id" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$ ]]; then
+            echo "malformed line in $(basename "$file"): $dir $id $rest"; return 1
+        fi
+        out+="$dir $id"$'\n'; n=$(( n + 1 ))
+    done < "$file"
+    (( n > 0 )) || { echo "$(basename "$file") lists no tests"; return 1; }
+    (( n <= PINNED_TESTS_MAX )) || { echo "$(basename "$file") lists $n tests (at most $PINNED_TESTS_MAX)"; return 1; }
+    printf '%s' "$out"
+}
+
+# run_pinned_test DIR ID LOG: runs one unittest id with slow tests enabled (a skipped test pins
+# nothing) and prints its status: pass, fail, timeout, skipped (all of it skipped), or broken
+# (the module does not import or no test ran; that is a defect of the test, not a pinned gap).
+run_pinned_test() {
+    local dir="$1" id="$2" log="$3" rc=0
+    (cd "$REPO_DIR/$dir" && PYTHONPATH="$BUILD_DIR/python" Z3_LIBRARY_PATH="$BUILD_DIR" Z3_EXE="$BUILD_DIR/z3" \
+        Z3_SOURCE="$REPO_DIR" Z3_LEAN_SLOW_TESTS=1 \
+        timeout -k 30 "$((PINNED_TEST_TIMEOUT_MIN * 60))" python3 -m unittest -v "$id" < /dev/null) > "$log" 2>&1 || rc=$?
+    if (( rc == 124 || rc == 137 )); then echo timeout
+    elif grep -Eq '_FailedTest|ModuleImportFailure|Failed to import test module|^Ran 0 tests' "$log"; then echo broken
+    elif (( rc == 0 )) && grep -Eq '^OK \(skipped=' "$log" && ! grep -Eq ' \.\.\. ok$' "$log"; then echo skipped
+    elif (( rc == 0 )); then echo pass
+    else echo fail
+    fi
+}
+
+# check_pinned_tests WANT TAG: runs every accepted pinned test and writes ITER_DIR/PINNED_TAG.md
+# (a table) and the logs under ITER_DIR/pinned-TAG/. WANT is `fail` (each test must fail or
+# time out: the base build, before any fix) or `pass` (each must pass: after the fix).
+# Returns 0 when every test is as wanted.
+check_pinned_tests() {
+    local want="$1" tag="$2" dir id status ok=0 n=0
+    local logs="$ITER_DIR/pinned-$tag" table="$ITER_DIR/PINNED_$tag.md"
+    rm -rf "$logs"; mkdir -p "$logs"
+    printf '# Pinned tests at %s (%s): each must %s\n\n| directory | test | status | log |\n| --- | --- | --- | --- |\n' \
+        "$(repo_git rev-parse --short HEAD)" "$tag" "$want" > "$table"
+    while read -r dir id || [[ -n "$dir" ]]; do
+        [[ -n "$id" ]] || continue
+        n=$(( n + 1 ))
+        status=$(run_pinned_test "$dir" "$id" "$logs/$n.log")
+        printf '| %s | %s | %s | %s |\n' "$dir" "$id" "$status" "$logs/$n.log" >> "$table"
+        log "pinned test ($tag) $id: $status"
+        case "$want:$status" in
+            fail:fail|fail:timeout|pass:pass) ;;
+            *) ok=1 ;;
+        esac
+    done < "$ITER_DIR/PINNED_TESTS.accepted.txt"
+    return $ok
+}
+
+# validate_test_generator: the test generator's round is usable when it committed something,
+# touched only test paths, wrote TESTS.md and a valid PINNED_TESTS.txt, and every pinned test
+# fails on the current (base) build. Prints the reason and returns 1 otherwise.
+validate_test_generator() {
+    local bad list
+    [[ "$(repo_git rev-parse HEAD)" != "$BASE_SHA" ]] || { echo "no commits"; return 1; }
+    [[ -s "$ITER_DIR/TESTS.md" ]] || { echo "no TESTS.md"; return 1; }
+    bad=$(repo_git diff --name-only "$BASE_SHA" HEAD | grep -Ev "$TEST_GENERATOR_PATHS" || true)
+    [[ -z "$bad" ]] || { echo "changed files outside the test paths: $(echo "$bad" | tr '\n' ' ')"; return 1; }
+    list=$(read_pinned_tests "$ITER_DIR/PINNED_TESTS.txt") || { echo "$list"; return 1; }
+    printf '%s\n' "$list" > "$ITER_DIR/PINNED_TESTS.accepted.txt"
+    check_pinned_tests fail base \
+        || { echo "not every pinned test fails on the base build (see $ITER_DIR/PINNED_base.md)"; return 1; }
+}
+
 # Rebase the fork's master onto upstream master and force-push it.
 sync_fork_master() {
     repo_git rebase --abort >/dev/null 2>&1 || true

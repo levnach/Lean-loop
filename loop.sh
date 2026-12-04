@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Lean certificate improvement loop.
 #
-# Each iteration: rebase the fork's master onto upstream master -> build -> implementer agent
-# -> reviewer agent -> integrator agent -> draft PR -> publish and link its HTML report
+# Each iteration: rebase the fork's master onto upstream master -> build -> test generator agent
+# (commits failing tests that pin one gap; the driver checks they fail on the base build)
+# -> implementer agent -> reviewer agent -> integrator agent (the driver checks the pinned tests pass)
 # -> draft PR -> HTML report alongside the local gate (tests on this machine) -> ready PR
 # -> squash-merge -> refresh the report in the background while the next iteration starts.
 set -euo pipefail
@@ -20,7 +21,7 @@ STATE_DIR="$LOOP_DIR/state"
 BUILD_DIR="$REPO_DIR/build"
 AGENT_ALLOWED_TOOLS+=",Bash($BUILD_DIR/z3:*),Bash($BUILD_DIR/test-z3:*),Bash($REPO_DIR/scripts/check_lean.sh:*)"
 export LOOP_DIR REPO_DIR Z3TEST_DIR PAGES_DIR STATE_DIR BUILD_DIR BUILD_JOBS FORK UPSTREAM BASE_BRANCH \
-       LEAN_MEM_LIMIT_MB LEAN_TIME_LIMIT_MIN Z3_MEM_LIMIT_MB Z3_TIME_LIMIT_MIN
+       LEAN_MEM_LIMIT_MB LEAN_TIME_LIMIT_MIN Z3_MEM_LIMIT_MB Z3_TIME_LIMIT_MIN PINNED_TESTS_MAX PINNED_TEST_TIMEOUT_MIN
 mkdir -p "$STATE_DIR" "$LOOP_DIR/logs"
 
 ITERATIONS=1
@@ -37,7 +38,7 @@ while (( $# )); do
         --resume) RESUME=1; shift ;;   # first iteration: branch and PR text already exist; start at the push
         --stop-on-cpp) STOP_ON_CPP=1; shift ;;
         -h|--help)
-            sed -n '2,8p' "$0"; echo
+            sed -n '2,9p' "$0"; echo
             echo "usage: $0 [-n ITERATIONS] [--start K] [--skip-build] [--resume] [--stop-on-cpp]"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
@@ -94,22 +95,43 @@ run_iteration() {
     [[ -s "$ITER_DIR/RESUME_NOTE.md" ]] && RETRY_NOTE=$(cat "$ITER_DIR/RESUME_NOTE.md") && log "implementer gets $ITER_DIR/RESUME_NOTE.md"
     export BASE_SHA PREVIOUS_SUMMARIES RETRY_NOTE
 
-    # 1. Implement.
+    # 1. Pin one gap with failing tests. The driver accepts the round only when the generator
+    # changed nothing but tests and every test it lists fails on the base build.
+    local attempt reason=""
+    TEST_RETRY_NOTE=""
+    rm -f "$ITER_DIR/TESTS.md" "$ITER_DIR/PINNED_TESTS.txt" "$ITER_DIR/PINNED_TESTS.accepted.txt"
+    for attempt in 1 2; do
+        export TEST_RETRY_NOTE
+        run_agent test_generator || log "test generator exited with an error; checking what it produced"
+        commit_leftovers "test generator"
+        reason=$(validate_test_generator) && break
+        log "test generator attempt $attempt rejected: $reason"
+        mv "$ITER_DIR/test_generator.stream.log" "$ITER_DIR/test_generator.attempt$attempt.stream.log" 2>/dev/null || true
+        repo_git reset -q --hard "$BASE_SHA"
+        rm -f "$ITER_DIR/TESTS.md" "$ITER_DIR/PINNED_TESTS.txt" "$ITER_DIR/PINNED_TESTS.accepted.txt"
+        (( attempt == 2 )) && { fail_iteration "test generator rejected twice: $reason"; return 1; }
+        TEST_RETRY_NOTE="NOTE: the driver rejected a previous attempt of this iteration: $reason. Its transcript is $ITER_DIR/test_generator.attempt$attempt.stream.log and the branch was reset to $BASE_SHA."
+    done
+    TESTS_SHA=$(repo_git rev-parse HEAD)
+    export TESTS_SHA
+    log "pinned $(wc -l < "$ITER_DIR/PINNED_TESTS.accepted.txt" | tr -d ' ') failing test(s) at $(repo_git rev-parse --short HEAD): $(head -n 1 "$ITER_DIR/TESTS.md")"
+
+    # 2. Implement.
     run_agent implementer || log "implementer exited with an error; checking what it produced"
     commit_leftovers implementer
-    if [[ "$(repo_git rev-parse HEAD)" == "$BASE_SHA" || ! -s "$ITER_DIR/CHANGE_SUMMARY.md" ]]; then
+    if [[ "$(repo_git rev-parse HEAD)" == "$TESTS_SHA" || ! -s "$ITER_DIR/CHANGE_SUMMARY.md" ]]; then
         log "implementer produced no commits or no summary; retrying once"
         RETRY_NOTE="NOTE: a previous attempt of this iteration ended without commits or without CHANGE_SUMMARY.md (its transcript is $ITER_DIR/implementer.attempt1.stream.log). Pick something you can finish, and make sure to commit and to write the summary."
         export RETRY_NOTE
         mv "$ITER_DIR/implementer.stream.log" "$ITER_DIR/implementer.attempt1.stream.log" 2>/dev/null || true
         run_agent implementer || true
         commit_leftovers implementer
-        [[ "$(repo_git rev-parse HEAD)" != "$BASE_SHA" && -s "$ITER_DIR/CHANGE_SUMMARY.md" ]] \
+        [[ "$(repo_git rev-parse HEAD)" != "$TESTS_SHA" && -s "$ITER_DIR/CHANGE_SUMMARY.md" ]] \
             || { fail_iteration "implementer produced nothing twice"; return 1; }
     fi
     log "change: $(repo_git rev-list --count "$BASE_SHA..HEAD") commit(s), $(repo_git diff --shortstat "$BASE_SHA" HEAD)"
 
-    # 2. Review (read-only; anything it changes is reverted).
+    # 3. Review (read-only; anything it changes is reverted).
     local pre_review; pre_review=$(repo_git rev-parse HEAD)
     run_agent reviewer || log "reviewer exited with an error"
     if [[ "$(repo_git rev-parse HEAD)" != "$pre_review" || -n "$(repo_git status --porcelain)" ]]; then
@@ -123,17 +145,25 @@ run_iteration() {
     fi
     log "review: $(head -n 1 "$ITER_DIR/REVIEW.md")"
 
-    # 3. Integrate: resolve review findings, prepare PR text.
+    # 4. Integrate: resolve review findings, prepare PR text.
     run_agent integrator || log "integrator exited with an error"
     commit_leftovers integrator
     if [[ -f "$ITER_DIR/ABORT.md" ]]; then
         fail_iteration "integrator aborted: $(head -n 3 "$ITER_DIR/ABORT.md" | tr '\n' ' ')"; return 1
     fi
     [[ -s "$ITER_DIR/PR_TITLE.txt" && -s "$ITER_DIR/PR_BODY.md" ]] || { fail_iteration "integrator wrote no PR title/body"; return 1; }
+
+    # 5. The fix must turn every pinned test green (rebuild first if the change touches the build).
+    if repo_git diff --name-only "$BASE_SHA" HEAD | grep -Eq '^(src/|cmake/|scripts/[^/]*\.py$)|(^|/)CMakeLists\.txt$|\.cmake$'; then
+        cmake --build "$BUILD_DIR" --parallel "$BUILD_JOBS" >> "$ITER_DIR/build.log" 2>&1 \
+            || { fail_iteration "z3 build failed after the integrator (see $ITER_DIR/build.log)"; return 1; }
+    fi
+    check_pinned_tests pass head \
+        || { fail_iteration "pinned tests do not all pass after the integrator (see $ITER_DIR/PINNED_head.md)"; return 1; }
     fi  # resume
     PR_TITLE=$(head -n 1 "$ITER_DIR/PR_TITLE.txt")
 
-    # 4. Pull request on the fork (driver only). Note: `set -e` is off inside this function
+    # 6. Pull request on the fork (driver only). Note: `set -e` is off inside this function
     # (it is called with `||`), so every remote step checks its own result.
     local try
     for try in 1 2 3; do
@@ -153,7 +183,7 @@ run_iteration() {
         return 0
     fi
 
-    # 5. Local gate, alongside the HTML report. The fork runs no GitHub workflows, so the tests on
+    # 7. Local gate, alongside the HTML report. The fork runs no GitHub workflows, so the tests on
     # this machine decide the merge; ripper verifies the whole batch before it goes upstream
     # (upstream.sh). The gate and the reporter both only read the checkout and write under
     # ITER_DIR, so they run at the same time. The PR becomes ready once its report is published,
@@ -173,7 +203,7 @@ run_iteration() {
     log "local gate passed for PR #$PR_NUMBER (log: $ITER_DIR/local-gate.log)"
     ghf pr comment "$PR_NUMBER" --body-file "$ITER_DIR/LOCAL_GATE.md" >/dev/null || true
 
-    # 6. Merge (driver only).
+    # 8. Merge (driver only).
     ghf pr merge "$PR_NUMBER" --squash --delete-branch --subject "$PR_TITLE (#$PR_NUMBER)" --body-file "$ITER_DIR/PR_BODY.md" \
         || { fail_iteration "merge of PR #$PR_NUMBER failed"; return 1; }
     sleep 5
@@ -185,7 +215,7 @@ run_iteration() {
     repo_git reset -q --hard "origin/$BASE_BRANCH"
     log "merged PR #$PR_NUMBER as $MERGE_SHA"
 
-    # 7. Report page: refreshed in the background (worktree of the merge commit, cloned build)
+    # 9. Report page: refreshed in the background (worktree of the merge commit, cloned build)
     # while the next iteration starts. The background job logs the final "iteration done" line.
     REPORT_URL="$PAGES_URL/reports/pr-$PR_NUMBER.html"
     export REPORT_URL
