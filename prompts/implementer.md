@@ -19,6 +19,7 @@ Close the gap the test generator pinned, as commits on the current branch, sized
 3. Implement it. Rules:
    - Never weaken the trust boundary: no `sorry`, no new axioms, no raising `--trust`, no treating unchecked hints as proved, no checks made optional or silently skipped. Whatever cannot be checked must be rejected explicitly.
    - Tests live in this repository (examples/python/test_proof_*.py, lean/) and must run in existing CI steps; extend .github/workflows/ci.yml only if strictly necessary. You may add tests beyond the pinned ones.
+   - No single test may take longer than {{MAX_TEST_MIN}} minutes on this machine, the slow tier included (user rule, 2026-12-07): the local gate times every test and fails the change if one is slower. For a large benchmark, pin a reduced instance or a cost bound measured on part of it, not the whole file.
    - C++ changes are allowed when the proof evidence Z3 emits has to change. Then rebuild, run the relevant `test-z3` tests, and run `python3 {{Z3TEST_DIR}}/scripts/test_benchmarks.py {{BUILD_DIR}}/z3 {{Z3TEST_DIR}}/regressions/smt2`.
    - Follow the surrounding code style. If the status described in doc/lean-proof-plan.md changes, add a short dated note there.
    - Do not commit generated artifacts, build outputs, or large binaries.

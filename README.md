@@ -43,7 +43,9 @@ verification in the fork `levnach/z3`, one pull request per iteration.
    (`scripts/tests/test_*lean*.py`), the
    Python example tests and their slow tier (every test decorated with
    `lean_test_support.slow`, found by `tools/slow_tests.py`; its own timeout,
-   `LOCAL_GATE_SLOW_TIMEOUT_MIN`), the z3test proof script tests, and the Lean-certified
+   `LOCAL_GATE_SLOW_TIMEOUT_MIN`), a check that no single test took longer
+   than `MAX_TEST_MIN` (10) minutes (`tools/test_durations.py` over the
+   `--durations 0` output), the z3test proof script tests, and the Lean-certified
    Boolean and QF_LRA matrices, after a z3 rebuild when the change touches
    build inputs (`state/iter-NNN/LOCAL_GATE.md`, also posted as a PR comment).
    The gate runs in the background while the reporter works; the merge waits

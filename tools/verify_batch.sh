@@ -38,14 +38,14 @@ step "Release build with Python bindings" bash -c "cmake -S . -B build -G Ninja 
 step "\`test-z3\` target" ninja -C build test-z3
 step "\`test-z3 proof_replay\`" ./build/test-z3 proof_replay
 step "\`test-z3 -a\`" ./build/test-z3 -a
-step "\`test_proof_certificate.py\`" python3 -m unittest discover -s examples/python -p 'test_proof_certificate.py'
+step "\`test_proof_certificate.py\`" python3 -m unittest discover --durations 0 -s examples/python -p 'test_proof_certificate.py'
 step "z3test \`scripts/proofs/test_proof*.py\`" python3 -m unittest discover -s "$Z3TEST/scripts/proofs" -p 'test_proof*.py'
 step "\`scripts/tests\`" python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 step "\`scripts/check_lean.sh\`" ./scripts/check_lean.sh
 lean=$Z3TEST/regressions/proofs/lean; art=$OUTD/matrix-artifacts; rm -rf "$art"; : > "$OUTD/matrix.jsonl"
 step "Lean-certified Boolean matrix, legacy proof object" python3 "$Z3TEST/scripts/proofs/proof_matrix.py" --z3 "$BUILD/z3" --z3-source "$REPO" --lean --cells legacy-proof-object --timeout 30 --lean-artifacts "$art" --out "$OUTD/matrix.jsonl" "$lean"/boolean_*.smt2 "$lean/unit_resolution.smt2"
 step "Lean-certified QF_LRA matrix, clause log" python3 "$Z3TEST/scripts/proofs/proof_matrix.py" --z3 "$BUILD/z3" --z3-source "$REPO" --lean --cells smt-clause-log-nopp --timeout 30 --lean-artifacts "$art" --out "$OUTD/matrix.jsonl" "$lean"/lra_*.smt2
-step "\`test_proof_to_lean*.py\`" python3 -m unittest discover -s examples/python -p 'test_proof_to_lean*.py'
+step "\`test_proof_to_lean*.py\`" python3 -m unittest discover --durations 0 -s examples/python -p 'test_proof_to_lean*.py'
 # The slow tier: every test decorated with lean_test_support.slow, found by parsing the test files
 # (no hand-kept list; the 2026-11-06 run skipped a new slow test that was missing from one).
 mapfile -t SLOW < <(python3 - examples/python <<'EOF'
@@ -66,7 +66,7 @@ EOF
 )
 echo "SLOW TESTS | ${#SLOW[@]} | ${SLOW[*]}" >> "$LOG"
 if (( ${#SLOW[@]} )); then
-    step "Slow tier (\`Z3_LEAN_SLOW_TESTS=1\`)" env -C examples/python Z3_LEAN_SLOW_TESTS=1 python3 -m unittest "${SLOW[@]}"
+    step "Slow tier (\`Z3_LEAN_SLOW_TESTS=1\`)" env -C examples/python Z3_LEAN_SLOW_TESTS=1 python3 -m unittest --durations 0 "${SLOW[@]}"
 else  # the suite always has slow tests; finding none means the discovery above broke
     step "Slow tier (\`Z3_LEAN_SLOW_TESTS=1\`)" sh -c 'echo "no test decorated with lean_test_support.slow was found" >&2; exit 1'
 fi

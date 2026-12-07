@@ -14,7 +14,7 @@ Priorities:
 1. Trust boundary and soundness: could the change make Lean accept something Z3 did not prove, or accept a tampered certificate? Look for `sorry`, new axioms, widened `trust`, hints treated as facts, checks removed or made optional, Lean theorems whose hypotheses no longer match the original assertions.
 2. Correctness of the Python, C++, and Lean logic, including error paths and rejection of unsupported inputs.
 3. Tests: do the pinned tests pin the gap TESTS.md names, and do they pass now for the right reason (run each with `Z3_LEAN_SLOW_TESTS=1 python3 -m unittest -v <id>` in its directory)? Inspect `git diff {{TESTS_SHA}} HEAD` on every pinned test file: any edit the implementer made to a pinned test must be explained under `## Test changes` in CHANGE_SUMMARY.md and must not loosen what the test asserts; an unexplained or loosening edit is a blocker. Could a pinned test pass without closing the gap (an assertion too weak, a bound too loose, a check that never runs)? In which existing CI step do the tests run?
-4. CI impact: runtime, platform assumptions (Linux and Windows runners; Lean is installed only in the `releaseClang` job), flaky patterns.
+4. CI impact: runtime (no single test may take longer than {{MAX_TEST_MIN}} minutes; a slower one is a blocker, and the gate fails it), platform assumptions (Linux and Windows runners; Lean is installed only in the `releaseClang` job), flaky patterns.
 5. Scope and clarity: dead code, unrelated edits, documentation drift in doc/lean-proof-plan.md and examples/python/README.
 
 ## Output

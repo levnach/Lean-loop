@@ -341,18 +341,22 @@ run_local_gate() {
     # Only the Lean script tests: the whole of scripts/tests has a failure that upstream master
     # has too (test_shell, see tools/verify_summary.py KNOWN_FAILURES); the batch verification runs it.
     _gate_step "Lean script tests" python3 -m unittest discover -s scripts/tests -p 'test_*lean*.py'
-    _gate_step "Python example tests: certificate exporter" python3 -m unittest discover -s examples/python -p 'test_proof_certificate.py'
-    _gate_step "Python example tests: Lean reconstruction" python3 -m unittest discover -s examples/python -p 'test_proof_to_lean*.py'
+    _gate_step "Python example tests: certificate exporter" python3 -m unittest discover --durations 0 -s examples/python -p 'test_proof_certificate.py'
+    _gate_step "Python example tests: Lean reconstruction" python3 -m unittest discover --durations 0 -s examples/python -p 'test_proof_to_lean*.py'
     # The slow tier: every test decorated with lean_test_support.slow (tools/slow_tests.py). Until
     # 2026-12-07 only the batch verification ran it, and five slow tests broke unnoticed in one batch.
     local slow; slow=$(python3 "$LOOP_DIR/tools/slow_tests.py" "$REPO_DIR/examples/python" | tr '\n' ' ')
     if [[ -n "${slow// }" ]]; then
         # shellcheck disable=SC2086
         GATE_STEP_TIMEOUT_MIN=$LOCAL_GATE_SLOW_TIMEOUT_MIN _gate_step "Python example tests: Lean reconstruction, slow tier" \
-            env -C examples/python Z3_LEAN_SLOW_TESTS=1 python3 -m unittest $slow
+            env -C examples/python Z3_LEAN_SLOW_TESTS=1 python3 -m unittest --durations 0 $slow
     else  # the suite always has slow tests; finding none means the discovery broke
         _gate_step "Python example tests: Lean reconstruction, slow tier" sh -c 'echo "no test decorated with lean_test_support.slow was found" >&2; exit 1'
     fi
+    # No single test may take longer than MAX_TEST_MIN (user rule, 2026-12-07): the durations the
+    # steps above printed, read from the gate log so far.
+    cp "$GATE_LOG" "$ITER_DIR/local-gate-durations.log"
+    _gate_step "No test over $MAX_TEST_MIN minutes" python3 "$LOOP_DIR/tools/test_durations.py" "$MAX_TEST_MIN" "$ITER_DIR/local-gate-durations.log"
     _gate_step "z3test proof script tests" python3 -m unittest discover -s "$Z3TEST_DIR/scripts/proofs" -p 'test_proof*.py'
     _gate_step "Lean-certified Boolean matrix (legacy proof object)" python3 "$Z3TEST_DIR/scripts/proofs/proof_matrix.py" \
         --z3 "$BUILD_DIR/z3" --z3-source "$REPO_DIR" --lean --cells legacy-proof-object --timeout 30 \
