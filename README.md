@@ -78,9 +78,9 @@ stops at a ready C++ PR (left unmerged on the fork; the batch is the fork's
 2. **Verification** (`tools/verify_batch.sh`, in a fresh clone
    `lean-batch-YYYYMMDD` holding upstream `master` merged with the branch,
    prepared by `tools/batch_preview.sh`, and a fresh z3test). Where it runs is
-   `VERIFY_ON` in `config.env`: `local` (default since 2026-12-07; this
-   machine, under `work/`, while the loop is stopped, with the watchdog up) or
-   `ripper` (`~/dev/`, over ssh). It runs a Release build, `test-z3`, the certificate and
+   `VERIFY_ON` in `config.env`: `ripper` (default; `~/dev/`, over ssh) or
+   `local` (this machine, under `work/`, while the loop is stopped, with the
+   watchdog up; for when ripper is unreachable). It runs a Release build, `test-z3`, the certificate and
    z3test proof tests, `scripts/tests`, the Lean matrices, the Lean
    reconstruction suite and its slow tier (found by parsing the tests), and
    the SMT2 regressions, one Lean-using command at a time. With `ripper`,
