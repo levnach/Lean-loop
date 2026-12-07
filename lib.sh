@@ -311,11 +311,12 @@ build_z3() {
 
 # _gate_step NAME COMMAND...: runs one local gate step in the clone with the loop environment,
 # appends its output to $GATE_LOG and a table row to GATE_ROWS; sets GATE_RC=1 on failure.
+# GATE_STEP_TIMEOUT_MIN, when set for the call, replaces LOCAL_GATE_TIMEOUT_MIN.
 _gate_step() {
-    local name="$1" start=$SECONDS; shift
+    local name="$1" start=$SECONDS limit="${GATE_STEP_TIMEOUT_MIN:-$LOCAL_GATE_TIMEOUT_MIN}"; shift
     printf '\n===== %s\n$ %s\n' "$name" "$*" >> "$GATE_LOG"
     if (cd "$REPO_DIR" && PYTHONPATH="$BUILD_DIR/python" Z3_LIBRARY_PATH="$BUILD_DIR" Z3_EXE="$BUILD_DIR/z3" Z3_SOURCE="$REPO_DIR" \
-            timeout "$((LOCAL_GATE_TIMEOUT_MIN * 60))" "$@" >> "$GATE_LOG" 2>&1); then
+            timeout "$((limit * 60))" "$@" >> "$GATE_LOG" 2>&1); then
         GATE_ROWS+="| $name | pass | $(( SECONDS - start ))s |"$'\n'
     else
         GATE_ROWS+="| $name | **fail** | $(( SECONDS - start ))s |"$'\n'; GATE_RC=1
@@ -324,8 +325,8 @@ _gate_step() {
 
 # run_local_gate: the gate every loop PR passes before its merge, on this machine: the z3 build
 # (when the change touches build inputs), the Lean script tests, and the steps of the CI job that exercise the loop's work
-# (Python example tests, z3test proof script tests, the Lean-certified Boolean and QF_LRA
-# matrices). The fork runs no GitHub workflows; upstream.sh verifies the batch before it goes upstream.
+# (Python example tests including the slow tier, z3test proof script tests, the Lean-certified
+# Boolean and QF_LRA matrices). The fork runs no GitHub workflows; upstream.sh verifies the batch before it goes upstream.
 # Writes ITER_DIR/local-gate.log and ITER_DIR/LOCAL_GATE.md. Returns 0 on pass.
 run_local_gate() {
     GATE_LOG="$ITER_DIR/local-gate.log" GATE_ROWS="" GATE_RC=0
@@ -342,6 +343,16 @@ run_local_gate() {
     _gate_step "Lean script tests" python3 -m unittest discover -s scripts/tests -p 'test_*lean*.py'
     _gate_step "Python example tests: certificate exporter" python3 -m unittest discover -s examples/python -p 'test_proof_certificate.py'
     _gate_step "Python example tests: Lean reconstruction" python3 -m unittest discover -s examples/python -p 'test_proof_to_lean*.py'
+    # The slow tier: every test decorated with lean_test_support.slow (tools/slow_tests.py). Until
+    # 2026-12-07 only the batch verification ran it, and five slow tests broke unnoticed in one batch.
+    local slow; slow=$(python3 "$LOOP_DIR/tools/slow_tests.py" "$REPO_DIR/examples/python" | tr '\n' ' ')
+    if [[ -n "${slow// }" ]]; then
+        # shellcheck disable=SC2086
+        GATE_STEP_TIMEOUT_MIN=$LOCAL_GATE_SLOW_TIMEOUT_MIN _gate_step "Python example tests: Lean reconstruction, slow tier" \
+            env -C examples/python Z3_LEAN_SLOW_TESTS=1 python3 -m unittest $slow
+    else  # the suite always has slow tests; finding none means the discovery broke
+        _gate_step "Python example tests: Lean reconstruction, slow tier" sh -c 'echo "no test decorated with lean_test_support.slow was found" >&2; exit 1'
+    fi
     _gate_step "z3test proof script tests" python3 -m unittest discover -s "$Z3TEST_DIR/scripts/proofs" -p 'test_proof*.py'
     _gate_step "Lean-certified Boolean matrix (legacy proof object)" python3 "$Z3TEST_DIR/scripts/proofs/proof_matrix.py" \
         --z3 "$BUILD_DIR/z3" --z3-source "$REPO_DIR" --lean --cells legacy-proof-object --timeout 30 \
@@ -351,7 +362,7 @@ run_local_gate() {
         --lean-artifacts "$art" --out "$matrix" "$lean"/lra_*.smt2
     {
         printf '## Local gate\n\n'
-        printf 'The fork runs no GitHub workflows, so the loop merges on its local gate: the Lean script tests of `scripts/tests` and the steps of the `CI / Ubuntu build - cmake - releaseClang` job that exercise this work, run on the loop machine (%s) against the Release build. The batch that carries this change is verified again, merged with upstream master, before it goes upstream, and upstream CI runs on that pull request.\n\n' \
+        printf 'The fork runs no GitHub workflows, so the loop merges on its local gate: the Lean script tests of `scripts/tests`, the slow tier of the Lean reconstruction tests, and the steps of the `CI / Ubuntu build - cmake - releaseClang` job that exercise this work, run on the loop machine (%s) against the Release build. The batch that carries this change is verified again, merged with upstream master, before it goes upstream, and upstream CI runs on that pull request.\n\n' \
             "$(uname -s) $(uname -m)"
         printf '| step | result | time |\n| --- | --- | --- |\n%s\n' "$GATE_ROWS"
         printf 'Result: **%s**. Changed files:\n\n' "$([[ $GATE_RC == 0 ]] && echo pass || echo FAIL)"

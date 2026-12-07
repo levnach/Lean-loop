@@ -41,7 +41,9 @@ verification in the fork `levnach/z3`, one pull request per iteration.
 8. **Local gate.** The fork runs no GitHub workflows (Actions are disabled
    there), so every loop PR is gated on this machine: the Lean script tests
    (`scripts/tests/test_*lean*.py`), the
-   Python example tests, the z3test proof script tests, and the Lean-certified
+   Python example tests and their slow tier (every test decorated with
+   `lean_test_support.slow`, found by `tools/slow_tests.py`; its own timeout,
+   `LOCAL_GATE_SLOW_TIMEOUT_MIN`), the z3test proof script tests, and the Lean-certified
    Boolean and QF_LRA matrices, after a z3 rebuild when the change touches
    build inputs (`state/iter-NNN/LOCAL_GATE.md`, also posted as a PR comment).
    The gate runs in the background while the reporter works; the merge waits
