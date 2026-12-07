@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Scripts whose presence keeps the watchdog up. A background subshell of loop.sh keeps its argv.
-OWNER = re.compile(r"^(\S*/)?bash (\S*/)?(loop|report_pr|regen_report|run_until_cpp)\.sh( |$)")
+OWNER = re.compile(r"^(\S*/)?bash (\S*/)?(loop|report_pr|regen_report|run_until_cpp|upstream)\.sh( |$)")
 LANGUAGE_SERVER = re.compile(r" --(server|worker)( |$)")
 
 

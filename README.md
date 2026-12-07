@@ -45,8 +45,8 @@ verification in the fork `levnach/z3`, one pull request per iteration.
    Boolean and QF_LRA matrices, after a z3 rebuild when the change touches
    build inputs (`state/iter-NNN/LOCAL_GATE.md`, also posted as a PR comment).
    The gate runs in the background while the reporter works; the merge waits
-   for both. A failed gate leaves the PR open and stops the loop. ripper
-   verifies each batch before it goes upstream (below), and upstream CI runs
+   for both. A failed gate leaves the PR open and stops the loop. Each batch
+   is verified before it goes upstream (below), and upstream CI runs
    on that pull request. With `--stop-on-cpp` (the runners pass it) a PR that
    changes C++ is not merged here: it is left ready on the fork and goes
    upstream with the batch. Without the flag it merges on the local gate,
@@ -73,13 +73,16 @@ stops at a ready C++ PR (left unmerged on the fork; the batch is the fork's
 
 1. **Batch branch** `lean-certificates-YYYYMMDD` on the fork, checked to
    merge with upstream `master` without conflicts.
-2. **Verification on ripper** (`tools/ripper_verify.sh`, in a fresh clone
-   `~/dev/lean-batch-YYYYMMDD` holding upstream `master` merged with the
-   branch, and a fresh z3test): Release build, `test-z3`, the certificate and
+2. **Verification** (`tools/verify_batch.sh`, in a fresh clone
+   `lean-batch-YYYYMMDD` holding upstream `master` merged with the branch,
+   prepared by `tools/batch_preview.sh`, and a fresh z3test). Where it runs is
+   `VERIFY_ON` in `config.env`: `local` (default since 2026-12-07; this
+   machine, under `work/`, while the loop is stopped, with the watchdog up) or
+   `ripper` (`~/dev/`, over ssh). It runs a Release build, `test-z3`, the certificate and
    z3test proof tests, `scripts/tests`, the Lean matrices, the Lean
    reconstruction suite and its slow tier (found by parsing the tests), and
-   the SMT2 regressions, one Lean-using command at a time. ripper is woken
-   if it does not answer. `tools/verify_summary.py` turns the log into the
+   the SMT2 regressions, one Lean-using command at a time. With `ripper`,
+   ripper is woken if it does not answer. `tools/verify_summary.py` turns the log into the
    PR's table: a test that fails is rerun alone once; failures known from
    upstream are accepted with a note; anything else stops the batch.
 3. **Description** by the `upstream_writer` agent, in the style of the
@@ -124,8 +127,8 @@ Results: `state/HISTORY.md`, `state/BACKLOG.md`, `state/iter-NNN/*`.
   ninja, Lean tools, read-only `gh` queries, text utilities.
 - The clone's `upstream` remote has pushing disabled; nothing in the loop
   pushes to `Z3Prover/z3`. The only write there is `upstream.sh` opening one
-  pull request per batch from the fork's branch, after its verification on
-  ripper passed; the agents cannot open pull requests.
+  pull request per batch from the fork's branch, after its verification
+  passed; the agents cannot open pull requests.
 - The agents never see `--dangerously-skip-permissions`.
 - `tools/watchdog.py` kills orphaned, oversized, or overdue `lean` and loop-built
   `z3` processes (limits in `config.env`, kills in `state/watchdog.log`); it
@@ -136,7 +139,7 @@ Results: `state/HISTORY.md`, `state/BACKLOG.md`, `state/iter-NNN/*`.
     config.env   settings (fork, timeouts, watchdog limits, allowlist)
     loop.sh      driver
     run_until_upstream.sh  runner: iterations, then an upstream batch
-    upstream.sh  one upstream batch: branch, ripper verification, PR
+    upstream.sh  one upstream batch: branch, verification, PR
     lib.sh       helpers (agents, rebase, build, local gate, pages)
     prompts/     one prompt per role: test_generator, implementer, reviewer, integrator,
                  reporter, rebaser, upstream_writer

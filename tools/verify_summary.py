@@ -1,4 +1,4 @@
-"""Summarize an upstream-batch verification log written by tools/ripper_verify.sh.
+"""Summarize an upstream-batch verification log written by tools/verify_batch.sh.
 
 usage: verify_summary.py LOG MATRIX_JSONL OUT_JSON OUT_MD [--rerun RERUN_LOG]
 

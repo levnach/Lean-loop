@@ -55,6 +55,7 @@ class WatchdogScanTests(unittest.TestCase):
         self.assertTrue(OWNER.search("bash /Users/me/lean-loop/loop.sh -n 1 --stop-on-cpp"))
         self.assertTrue(OWNER.search("/bin/bash ./run_until_cpp.sh"))
         self.assertTrue(OWNER.search("bash ./report_pr.sh 48 48"))
+        self.assertTrue(OWNER.search("bash /Users/me/lean-loop/upstream.sh --reason x"))
         self.assertFalse(OWNER.search("vim loop.sh"))
         self.assertFalse(OWNER.search("tail -f /Users/me/lean-loop/logs/run_until_cpp.sh.out"))
 

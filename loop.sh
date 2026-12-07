@@ -184,7 +184,7 @@ run_iteration() {
     fi
 
     # 7. Local gate, alongside the HTML report. The fork runs no GitHub workflows, so the tests on
-    # this machine decide the merge; ripper verifies the whole batch before it goes upstream
+    # this machine decide the merge; upstream.sh verifies the whole batch before it goes upstream
     # (upstream.sh). The gate and the reporter both only read the checkout and write under
     # ITER_DIR, so they run at the same time. The PR becomes ready once its report is published,
     # and the merge waits for the gate.

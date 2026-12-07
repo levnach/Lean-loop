@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Verify an upstream batch on ripper (copied there and run by upstream.sh).
-# usage: ripper_verify.sh BATCH_DIR
+# Verify an upstream batch (run by upstream.sh on this machine, or copied to ripper and run there;
+# VERIFY_ON in config.env). Runs on Linux and macOS (GNU bash 4+, coreutils `nproc` and `env -C`).
+# usage: verify_batch.sh BATCH_DIR
 # BATCH_DIR holds z3/ (the merge preview: upstream master merged with the batch branch, already
 # checked out) and z3test/ (a fresh clone). Results go to BATCH_DIR/out/verify.log as "RESULT |
 # name | pass/FAIL | Ns" lines, ending with "===== [time] DONE". Every Lean-using command runs one
@@ -31,7 +32,8 @@ step() { local name="$1"; shift; local s=$SECONDS; say "$name"; printf '$ %s\n' 
   else echo "RESULT | $name | FAIL | $((SECONDS-s))s" | tee -a "$LOG"; fi; }
 
 say "HEAD $(git rev-parse HEAD)"
-echo "PLATFORM | $( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null) $(uname -m) | $(gcc --version 2>/dev/null | head -n 1)" | tee -a "$LOG"
+if [[ -r /etc/os-release ]]; then os=$(. /etc/os-release && echo "$PRETTY_NAME"); else os="macOS $(sw_vers -productVersion 2>/dev/null)"; fi
+echo "PLATFORM | $os $(uname -m) | $( (gcc --version || cc --version) 2>/dev/null | head -n 1)" | tee -a "$LOG"
 step "Release build with Python bindings" bash -c "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DZ3_BUILD_PYTHON_BINDINGS=ON && cmake --build build --parallel $(nproc)"
 step "\`test-z3\` target" ninja -C build test-z3
 step "\`test-z3 proof_replay\`" ./build/test-z3 proof_replay

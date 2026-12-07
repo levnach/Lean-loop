@@ -4,7 +4,8 @@
 #   1. Batch branch: the fork's master (upstream + merged loop PRs), plus the commits of a C++ fork
 #      PR that the loop stopped at (--cpp-pr N), pushed to the fork as lean-certificates-YYYYMMDD.
 #   2. Merge preview: the branch must merge with upstream master without conflicts.
-#   3. Verification on ripper (tools/ripper_verify.sh) of upstream master merged with the branch:
+#   3. Verification (tools/verify_batch.sh), on this machine or on ripper (VERIFY_ON in config.env),
+#      of upstream master merged with the branch:
 #      build, C++ unit tests, Python and z3test proof tests, Lean matrices, the Lean reconstruction
 #      suite and its slow tier, the SMT2 regressions. Failed tests are rerun alone once; failures
 #      known from upstream (tools/verify_summary.py KNOWN_FAILURES) are accepted.
@@ -16,7 +17,7 @@
 #
 # usage: upstream.sh [--cpp-pr N] [--reason TEXT] [--dry-run]
 #   --dry-run: verify and write the description, but neither push the branch nor open the PR
-#              (the merge preview on ripper is then built from a temporary branch, deleted after).
+#              (the merge preview is then built from a temporary branch, deleted after).
 set -euo pipefail
 
 LOOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -28,7 +29,6 @@ REPO_DIR="$LOOP_DIR/repo"
 Z3TEST_DIR="$LOOP_DIR/z3test"
 STATE_DIR="$LOOP_DIR/state"
 BUILD_DIR="$REPO_DIR/build"
-VERIFY_SCRIPT="${VERIFY_SCRIPT:-$LOOP_DIR/tools/ripper_verify.sh}"
 
 CPP_PR="" REASON="" DRY_RUN=0
 while (( $# )); do
@@ -119,49 +119,15 @@ BATCH_FILES=$(repo_git diff --name-only "$BASE_SHA" "$HEAD_SHA")
 OVERLAP=$(comm -12 <(sort <<< "$BATCH_FILES") <(repo_git diff --name-only "$BASE_SHA" "$UPSTREAM_SHA" | sort) || true)
 log "merge preview with upstream ${UPSTREAM_SHA:0:9} is conflict-free; $(wc -l <<< "$BATCH_FILES" | tr -d ' ') files in the batch, $(grep -c . <<< "$OVERLAP" || true) also changed upstream since the base"
 
-# --- 3. Verification on ripper -----------------------------------------------------------------
+# --- 3. Verification --------------------------------------------------------------------------
 PUSH_BRANCH=$BRANCH
 (( DRY_RUN )) && PUSH_BRANCH="tmp-upstream-dry-run-$$"
 repo_git push -q origin "$HEAD_SHA:refs/heads/$PUSH_BRANCH" 2>> "$ITER_LOG" || fail "could not push $PUSH_BRANCH to the fork"
 cleanup_tmp() { (( DRY_RUN )) && repo_git push -q origin --delete "$PUSH_BRANCH" 2>/dev/null || true; }
 trap cleanup_tmp EXIT
-ripper_up || fail "ripper is not reachable over ssh ($RIPPER_HOST), even after two wake attempts"
-RDIR="dev/lean-batch-${BRANCH#lean-certificates-}"
-log "preparing the merge preview on ripper in ~/$RDIR"
-rssh bash -s -- "$RDIR" "$PUSH_BRANCH" "https://github.com/$FORK.git" "https://github.com/$UPSTREAM.git" "$HEAD_SHA" "$BASE_BRANCH" \
-    > "$BDIR/ripper-setup.log" 2>&1 <<'EOF' || fail "could not prepare the merge preview on ripper (see $BDIR/ripper-setup.log)"
-set -euo pipefail
-D=$HOME/$1 BR=$2 FORK_URL=$3 UP_URL=$4 HEAD=$5 BASE=$6
-rm -rf "$D"; mkdir -p "$D"; cd "$D"
-ref=$(ls -d "$HOME"/dev/lean-batch-*/z3/.git 2>/dev/null | grep -v "^$D/" | tail -n 1 || true)
-git clone -q ${ref:+--reference "${ref%/.git}" --dissociate} "$UP_URL" z3
-cd z3
-git remote add fork "$FORK_URL"
-git fetch -q fork "$BR"
-[[ "$(git rev-parse FETCH_HEAD)" == "$HEAD" ]] || { echo "fork branch $BR is not at $HEAD"; exit 1; }
-git checkout -q -b merge-preview "origin/$BASE"
-git -c user.name="Lean loop" -c user.email=noreply@example.com merge -q --no-edit FETCH_HEAD
-cd "$D"
-git clone -q --depth 1 https://github.com/Z3Prover/z3test.git z3test
-echo "PREVIEW $(git -C z3 rev-parse HEAD) $(git -C z3 rev-parse "origin/$BASE") $(git -C z3test rev-parse --short HEAD)"
-EOF
-read -r _ PREVIEW_SHA RIPPER_UPSTREAM_SHA Z3TEST_SHA < <(grep '^PREVIEW ' "$BDIR/ripper-setup.log") \
-    || fail "the ripper setup did not report the merge preview (see $BDIR/ripper-setup.log)"
-scp -q -o ConnectTimeout=40 "$VERIFY_SCRIPT" "$RIPPER_HOST:$RDIR/verify.sh" || fail "could not copy the verify script to ripper"
-rssh "cd ~/$RDIR || exit 1; setsid nohup bash verify.sh \$HOME/$RDIR > console.out 2>&1 < /dev/null & echo started" > /dev/null \
-    || fail "could not start the verification on ripper"
-log "verifying merge ${PREVIEW_SHA:0:9} (upstream ${RIPPER_UPSTREAM_SHA:0:9} + batch) on ripper; log ~/$RDIR/out/verify.log"
-remote_wait "~/$RDIR/out/verify.log" '^===== .* DONE$' "[v]erify.sh .*$RDIR" "$VERIFY_TIMEOUT_MIN" \
-    || fail "the verification on ripper did not finish (see ~/$RDIR on ripper)"
-scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/verify.log" "$BDIR/" || fail "could not copy the verification log from ripper"
-# The matrix results exist only if the run got as far as the matrix steps.
-scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/matrix.jsonl" "$BDIR/" 2>/dev/null || : > "$BDIR/matrix.jsonl"
 summary() { python3 "$LOOP_DIR/tools/verify_summary.py" "$BDIR/verify.log" "$BDIR/matrix.jsonl" "$BDIR/VERIFY.json" "$BDIR/VERIFY.md" "$@"; }
-VERDICT=$(summary) || fail "could not summarize the verification log"
-if [[ "$VERDICT" == rerun ]]; then
-    log "rerunning $(jq '.rerun | length' "$BDIR/VERIFY.json") failed test(s) alone: $(jq -r '[.rerun[].test] | join(" ")' "$BDIR/VERIFY.json")"
-    jq -r '.rerun[] | "\(.dir) \(.test)"' "$BDIR/VERIFY.json" > "$BDIR/rerun.txt"
-    cat > "$BDIR/rerun.sh" <<'EOF'
+rerun_script() {
+    cat > "$BDIR/rerun.sh" <<'EOF2'
 # Rerun each failed test alone (one at a time), on the verification build. usage: rerun.sh BATCH_DIR
 D=$1; cd "$D" || exit 1
 export PYTHONPATH=$D/z3/build/python Z3_EXE=$D/z3/build/z3 Z3_SOURCE=$D/z3 Z3_LEAN_SLOW_TESTS=1
@@ -172,16 +138,75 @@ while read -r dir test; do
     echo "RERUN | $dir | $test | $r" >> out/rerun.log
 done < rerun.txt
 echo "RERUNS DONE" >> out/rerun.log
-EOF
-    scp -q -o ConnectTimeout=40 "$BDIR/rerun.txt" "$BDIR/rerun.sh" "$RIPPER_HOST:$RDIR/" || fail "could not copy the rerun list to ripper"
-    rssh "cd ~/$RDIR || exit 1; setsid nohup bash rerun.sh \$HOME/$RDIR > /dev/null 2>&1 < /dev/null & echo started" > /dev/null \
-        || fail "could not start the reruns on ripper"
-    remote_wait "~/$RDIR/out/rerun.log" '^RERUNS DONE$' "[r]erun.sh .*$RDIR" 120 || fail "the reruns on ripper did not finish"
-    scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/rerun.log" "$RIPPER_HOST:$RDIR/out/rerun.out" "$BDIR/" || fail "could not copy the rerun results"
-    VERDICT=$(summary --rerun "$BDIR/rerun.log") || fail "could not summarize the reruns"
-fi
-[[ "$VERDICT" == pass ]] || fail "verification on ripper failed: $(jq -r '[.steps[] | select(.status == "fail") | .name] | join(", ")' "$BDIR/VERIFY.json") (see $BDIR/VERIFY.md and $BDIR/verify.log)"
-log "verification on ripper passed"
+EOF2
+    jq -r '.rerun[] | "\(.dir) \(.test)"' "$BDIR/VERIFY.json" > "$BDIR/rerun.txt"
+    log "rerunning $(jq '.rerun | length' "$BDIR/VERIFY.json") failed test(s) alone: $(jq -r '[.rerun[].test] | join(" ")' "$BDIR/VERIFY.json")"
+}
+BATCH_NAME="lean-batch-${BRANCH#lean-certificates-}"
+case "$VERIFY_ON" in
+local)
+    # On this machine, in a fresh clone under work/ (never in repo/, whose build the loop uses).
+    # The loop is stopped while a batch is verified; the watchdog (tools/watchdog.py) stays up
+    # while upstream.sh runs and covers the verification's z3 and lean processes.
+    WHERE="on this machine"
+    LDIR="$LOOP_DIR/work/$BATCH_NAME"
+    start_watchdog
+    log "preparing the merge preview $WHERE in $LDIR"
+    bash "$LOOP_DIR/tools/batch_preview.sh" "$LDIR" "$PUSH_BRANCH" "https://github.com/$FORK.git" "https://github.com/$UPSTREAM.git" \
+        "$HEAD_SHA" "$BASE_BRANCH" "$REPO_DIR" > "$BDIR/verify-setup.log" 2>&1 \
+        || fail "could not prepare the merge preview (see $BDIR/verify-setup.log)"
+    read -r _ PREVIEW_SHA VERIFY_UPSTREAM_SHA Z3TEST_SHA < <(grep '^PREVIEW ' "$BDIR/verify-setup.log") \
+        || fail "the setup did not report the merge preview (see $BDIR/verify-setup.log)"
+    log "verifying merge ${PREVIEW_SHA:0:9} (upstream ${VERIFY_UPSTREAM_SHA:0:9} + batch) $WHERE; log $LDIR/out/verify.log"
+    timeout -k 60 "$((VERIFY_TIMEOUT_MIN * 60))" bash "$LOOP_DIR/tools/verify_batch.sh" "$LDIR" > "$LDIR/console.out" 2>&1 < /dev/null || true
+    grep -q '^===== .* DONE$' "$LDIR/out/verify.log" 2>/dev/null \
+        || fail "the verification did not finish within $VERIFY_TIMEOUT_MIN minutes (see $LDIR/out/verify.log)"
+    cp "$LDIR/out/verify.log" "$BDIR/"
+    cp "$LDIR/out/matrix.jsonl" "$BDIR/" 2>/dev/null || : > "$BDIR/matrix.jsonl"
+    VERDICT=$(summary) || fail "could not summarize the verification log"
+    if [[ "$VERDICT" == rerun ]]; then
+        rerun_script
+        cp "$BDIR/rerun.txt" "$BDIR/rerun.sh" "$LDIR/"
+        timeout -k 60 7200 bash "$LDIR/rerun.sh" "$LDIR" > /dev/null 2>&1 < /dev/null || true
+        grep -qx 'RERUNS DONE' "$LDIR/out/rerun.log" 2>/dev/null || fail "the reruns did not finish (see $LDIR/out)"
+        cp "$LDIR/out/rerun.log" "$LDIR/out/rerun.out" "$BDIR/"
+        VERDICT=$(summary --rerun "$BDIR/rerun.log") || fail "could not summarize the reruns"
+    fi
+    ;;
+ripper)
+    WHERE="on ripper"
+    ripper_up || fail "ripper is not reachable over ssh ($RIPPER_HOST), even after two wake attempts"
+    RDIR="dev/$BATCH_NAME"
+    log "preparing the merge preview $WHERE in ~/$RDIR"
+    rssh bash -s -- "$RDIR" "$PUSH_BRANCH" "https://github.com/$FORK.git" "https://github.com/$UPSTREAM.git" "$HEAD_SHA" "$BASE_BRANCH" \
+        < "$LOOP_DIR/tools/batch_preview.sh" > "$BDIR/verify-setup.log" 2>&1 \
+        || fail "could not prepare the merge preview on ripper (see $BDIR/verify-setup.log)"
+    read -r _ PREVIEW_SHA VERIFY_UPSTREAM_SHA Z3TEST_SHA < <(grep '^PREVIEW ' "$BDIR/verify-setup.log") \
+        || fail "the ripper setup did not report the merge preview (see $BDIR/verify-setup.log)"
+    scp -q -o ConnectTimeout=40 "$LOOP_DIR/tools/verify_batch.sh" "$RIPPER_HOST:$RDIR/verify.sh" || fail "could not copy the verify script to ripper"
+    rssh "cd ~/$RDIR || exit 1; setsid nohup bash verify.sh \$HOME/$RDIR > console.out 2>&1 < /dev/null & echo started" > /dev/null \
+        || fail "could not start the verification on ripper"
+    log "verifying merge ${PREVIEW_SHA:0:9} (upstream ${VERIFY_UPSTREAM_SHA:0:9} + batch) $WHERE; log ~/$RDIR/out/verify.log"
+    remote_wait "~/$RDIR/out/verify.log" '^===== .* DONE$' "[v]erify.sh .*$RDIR" "$VERIFY_TIMEOUT_MIN" \
+        || fail "the verification on ripper did not finish (see ~/$RDIR on ripper)"
+    scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/verify.log" "$BDIR/" || fail "could not copy the verification log from ripper"
+    # The matrix results exist only if the run got as far as the matrix steps.
+    scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/matrix.jsonl" "$BDIR/" 2>/dev/null || : > "$BDIR/matrix.jsonl"
+    VERDICT=$(summary) || fail "could not summarize the verification log"
+    if [[ "$VERDICT" == rerun ]]; then
+        rerun_script
+        scp -q -o ConnectTimeout=40 "$BDIR/rerun.txt" "$BDIR/rerun.sh" "$RIPPER_HOST:$RDIR/" || fail "could not copy the rerun list to ripper"
+        rssh "cd ~/$RDIR || exit 1; setsid nohup bash rerun.sh \$HOME/$RDIR > /dev/null 2>&1 < /dev/null & echo started" > /dev/null \
+            || fail "could not start the reruns on ripper"
+        remote_wait "~/$RDIR/out/rerun.log" '^RERUNS DONE$' "[r]erun.sh .*$RDIR" 120 || fail "the reruns on ripper did not finish"
+        scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/rerun.log" "$RIPPER_HOST:$RDIR/out/rerun.out" "$BDIR/" || fail "could not copy the rerun results"
+        VERDICT=$(summary --rerun "$BDIR/rerun.log") || fail "could not summarize the reruns"
+    fi
+    ;;
+*) fail "VERIFY_ON must be local or ripper, not '$VERIFY_ON'" ;;
+esac
+[[ "$VERDICT" == pass ]] || fail "verification $WHERE failed: $(jq -r '[.steps[] | select(.status == "fail") | .name] | join(", ")' "$BDIR/VERIFY.json") (see $BDIR/VERIFY.md and $BDIR/verify.log)"
+log "verification $WHERE passed"
 
 # --- 4. Title and description ------------------------------------------------------------------
 for pr in "${FORK_PRS[@]}"; do
@@ -201,7 +226,7 @@ BATCH_BRANCH=$BRANCH BATCH_HEAD=$HEAD_SHA
 BATCH_FORK_PRS=$(printf '#%s ' "${FORK_PRS[@]}" | sed 's/ $//')
 BATCH_CPP_PR=${CPP_PR:+#$CPP_PR}; BATCH_CPP_PR=${BATCH_CPP_PR:-none}
 BATCH_REASON=${REASON:-"the loop was asked to submit the batch"}
-MERGE_NOTE="the branch is upstream \`${BASE_SHA:0:9}\` plus the batch; it was verified merged with upstream \`$BASE_BRANCH\` \`${RIPPER_UPSTREAM_SHA:0:9}\` (merge \`${PREVIEW_SHA:0:9}\`), and the merge is conflict-free; $overlap_note."
+MERGE_NOTE="the branch is upstream \`${BASE_SHA:0:9}\` plus the batch; it was verified merged with upstream \`$BASE_BRANCH\` \`${VERIFY_UPSTREAM_SHA:0:9}\` (merge \`${PREVIEW_SHA:0:9}\`), and the merge is conflict-free; $overlap_note."
 export REPO_DIR="$WORKTREE" ITER_DIR BUILD_DIR STATE_DIR Z3TEST_DIR BASE_BRANCH FORK UPSTREAM PAGES_URL BUILD_JOBS \
     BATCH_BRANCH BATCH_HEAD BATCH_FORK_PRS BATCH_CPP_PR BATCH_REASON MERGE_NOTE STYLE_EXAMPLE
 run_agent upstream_writer || log "upstream_writer exited with an error; checking what it wrote"
@@ -232,8 +257,8 @@ URL=$(cd "$LOOP_DIR" && gh pr create -R "$UPSTREAM" --base "$BASE_BRANCH" --head
 NUMBER=${URL##*/}
 printf 'number=%s\nurl=%s\nbranch=%s\nhead=%s\ncpp_fork_pr=%s\nfork_prs=%s\n' \
     "$NUMBER" "$URL" "$BRANCH" "$HEAD_SHA" "$CPP_PR" "${FORK_PRS[*]}" > "$STATE_DIR/UPSTREAM_PR"
-printf '| upstream | %s | [#%s](%s) %s (fork PRs %s) | %s | %s commit(s); %s files; merge onto upstream %s conflict-free; verified on ripper (merge %s), see %s/VERIFY.md | |\n' \
+printf '| upstream | %s | [#%s](%s) %s (fork PRs %s) | %s | %s commit(s); %s files; merge onto upstream %s conflict-free; verified %s (merge %s), see %s/VERIFY.md | |\n' \
     "$(date '+%Y-%m-%d %H:%M')" "$NUMBER" "$URL" "$TITLE" "${FORK_PRS[*]}" "${HEAD_SHA:0:9}" \
     "$(repo_git rev-list --count "$BASE_SHA..$HEAD_SHA")" "$(wc -l <<< "$BATCH_FILES" | tr -d ' ')" \
-    "${RIPPER_UPSTREAM_SHA:0:9}" "${PREVIEW_SHA:0:9}" "state/upstream/$BRANCH" >> "$STATE_DIR/HISTORY.md"
+    "${VERIFY_UPSTREAM_SHA:0:9}" "$WHERE" "${PREVIEW_SHA:0:9}" "state/upstream/$BRANCH" >> "$STATE_DIR/HISTORY.md"
 log "=== opened upstream PR $URL for fork PRs ${FORK_PRS[*]} ==="
