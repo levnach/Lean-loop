@@ -134,6 +134,8 @@ export PYTHONPATH=$D/z3/build/python Z3_EXE=$D/z3/build/z3 Z3_SOURCE=$D/z3 Z3_LE
 : > out/rerun.log; : > out/rerun.out
 while read -r dir test; do
     case $dir in z3test/*) wd=$D/$dir ;; *) wd=$D/z3/$dir ;; esac
+    # lean/python on trees since 2026-12-07; older trees keep the tools in examples/python.
+    [[ $dir == lean/python && ! -d $wd ]] && wd=$D/z3/examples/python
     if (cd "$wd" && python3 -m unittest -v "$test") >> out/rerun.out 2>&1; then r=pass; else r=FAIL; fi
     echo "RERUN | $dir | $test | $r" >> out/rerun.log
 done < rerun.txt

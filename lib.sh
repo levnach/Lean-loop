@@ -17,8 +17,15 @@ ghp() { (cd "$LOOP_DIR" && gh -R "${PR_REPO:-$FORK}" "$@"); }
 
 repo_git() { git -C "$REPO_DIR" "$@"; }
 
+# tools_dir: where the Python certificate tools, their tests, and their data live in the clone,
+# relative to it: lean/python since 2026-12-07 (moved out of examples/python), examples/python on
+# older trees. Prompts see it as {{TOOLS_DIR}}.
+tools_dir() {
+    if [[ -f "$REPO_DIR/lean/python/proof_to_lean.py" ]]; then echo lean/python; else echo examples/python; fi
+}
+
 render_prompt() {  # role, destination
-    python3 "$LOOP_DIR/tools/render_prompt.py" "$LOOP_DIR/prompts/$1.md" "$2"
+    TOOLS_DIR=$(tools_dir) python3 "$LOOP_DIR/tools/render_prompt.py" "$LOOP_DIR/prompts/$1.md" "$2"
 }
 
 # run_agent ROLE: renders prompts/ROLE.md and runs a headless claude session in the clone.
@@ -194,20 +201,24 @@ commit_leftovers() {  # who
 
 # Pinned tests: the test generator lists the tests it committed in ITER_DIR/PINNED_TESTS.txt,
 # one per line as `<directory> <unittest id>` (directory relative to the clone, for example
-# `examples/python test_proof_to_lean_wide.WideTests.test_chain_depth_16`). The driver keeps the
+# `lean/python test_proof_to_lean_wide.WideTests.test_chain_depth_16`). The driver keeps the
 # list it accepted as PINNED_TESTS.accepted.txt, so later agents cannot drop entries.
-PINNED_TEST_DIRS='^(examples/python|scripts/tests)$'
+# The directories are those of the current tree (tools_dir).
+pinned_test_dirs() { echo "^($(tools_dir)|scripts/tests)\$"; }
 # Files the test generator may add or change: tests, their data, and the shared test helper.
-TEST_GENERATOR_PATHS='^(examples/python/test_[^/]+\.py|examples/python/lean_test_support\.py|examples/python/data/.+|scripts/tests/.+)$'
+test_generator_paths() {
+    local t; t=$(tools_dir)
+    echo "^($t/test_[^/]+\\.py|$t/lean_test_support\\.py|$t/data/.+|scripts/tests/.+)\$"
+}
 
 # read_pinned_tests FILE: prints the valid lines of FILE; returns 1 (with a reason on stdout)
 # when a line is malformed, the list is empty, or it exceeds PINNED_TESTS_MAX entries.
 read_pinned_tests() {
-    local file="$1" dir id rest n=0 out=""
+    local file="$1" dir id rest n=0 out="" dirs; dirs=$(pinned_test_dirs)
     [[ -s "$file" ]] || { echo "no $(basename "$file")"; return 1; }
     while read -r dir id rest || [[ -n "$dir" ]]; do
         [[ -z "$dir" || "$dir" == \#* ]] && continue
-        if [[ -n "$rest" || ! "$dir" =~ $PINNED_TEST_DIRS || ! "$id" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$ ]]; then
+        if [[ -n "$rest" || ! "$dir" =~ $dirs || ! "$id" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$ ]]; then
             echo "malformed line in $(basename "$file"): $dir $id $rest"; return 1
         fi
         out+="$dir $id"$'\n'; n=$(( n + 1 ))
@@ -264,7 +275,7 @@ validate_test_generator() {
     local bad list
     [[ "$(repo_git rev-parse HEAD)" != "$BASE_SHA" ]] || { echo "no commits"; return 1; }
     [[ -s "$ITER_DIR/TESTS.md" ]] || { echo "no TESTS.md"; return 1; }
-    bad=$(repo_git diff --name-only "$BASE_SHA" HEAD | grep -Ev "$TEST_GENERATOR_PATHS" || true)
+    bad=$(repo_git diff --name-only "$BASE_SHA" HEAD | grep -Ev "$(test_generator_paths)" || true)
     [[ -z "$bad" ]] || { echo "changed files outside the test paths: $(echo "$bad" | tr '\n' ' ')"; return 1; }
     list=$(read_pinned_tests "$ITER_DIR/PINNED_TESTS.txt") || { echo "$list"; return 1; }
     printf '%s\n' "$list" > "$ITER_DIR/PINNED_TESTS.accepted.txt"
@@ -331,6 +342,7 @@ _gate_step() {
 run_local_gate() {
     GATE_LOG="$ITER_DIR/local-gate.log" GATE_ROWS="" GATE_RC=0
     local art="$ITER_DIR/local-gate-artifacts" matrix="$ITER_DIR/local-gate-matrix.jsonl" lean="$Z3TEST_DIR/regressions/proofs/lean"
+    local tools; tools=$(tools_dir)
     : > "$GATE_LOG"; rm -rf "$art" "$matrix"
     # Rebuild only when the change can affect the build: every build re-links z3 (CMake tracks
     # .git/logs/HEAD), and the reporter may be running that binary at the same time.
@@ -341,15 +353,15 @@ run_local_gate() {
     # Only the Lean script tests: the whole of scripts/tests has a failure that upstream master
     # has too (test_shell, see tools/verify_summary.py KNOWN_FAILURES); the batch verification runs it.
     _gate_step "Lean script tests" python3 -m unittest discover -s scripts/tests -p 'test_*lean*.py'
-    _gate_step "Python example tests: certificate exporter" python3 -m unittest discover --durations 0 -s examples/python -p 'test_proof_certificate.py'
-    _gate_step "Python example tests: Lean reconstruction" python3 -m unittest discover --durations 0 -s examples/python -p 'test_proof_to_lean*.py'
+    _gate_step "Python example tests: certificate exporter" python3 -m unittest discover --durations 0 -s "$tools" -p 'test_proof_certificate.py'
+    _gate_step "Python example tests: Lean reconstruction" python3 -m unittest discover --durations 0 -s "$tools" -p 'test_proof_to_lean*.py'
     # The slow tier: every test decorated with lean_test_support.slow (tools/slow_tests.py). Until
     # 2026-12-07 only the batch verification ran it, and five slow tests broke unnoticed in one batch.
-    local slow; slow=$(python3 "$LOOP_DIR/tools/slow_tests.py" "$REPO_DIR/examples/python" | tr '\n' ' ')
+    local slow; slow=$(python3 "$LOOP_DIR/tools/slow_tests.py" "$REPO_DIR/$tools" | tr '\n' ' ')
     if [[ -n "${slow// }" ]]; then
         # shellcheck disable=SC2086
         GATE_STEP_TIMEOUT_MIN=$LOCAL_GATE_SLOW_TIMEOUT_MIN _gate_step "Python example tests: Lean reconstruction, slow tier" \
-            env -C examples/python Z3_LEAN_SLOW_TESTS=1 python3 -m unittest --durations 0 $slow
+            env -C "$tools" Z3_LEAN_SLOW_TESTS=1 python3 -m unittest --durations 0 $slow
     else  # the suite always has slow tests; finding none means the discovery broke
         _gate_step "Python example tests: Lean reconstruction, slow tier" sh -c 'echo "no test decorated with lean_test_support.slow was found" >&2; exit 1'
     fi

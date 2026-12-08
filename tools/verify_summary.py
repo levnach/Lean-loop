@@ -32,12 +32,13 @@ OUTCOME_RE = re.compile(r"^(OK|FAILED)(?: \((.*)\))?$")
 
 
 def step_directory(name):
-    """Where a failed test of this step is rerun: examples/python, scripts/tests, or z3test."""
+    """Where a failed test of this step is rerun: lean/python (examples/python on trees from before
+    2026-12-07; upstream.sh's rerun.sh falls back to it), scripts/tests, or z3test."""
     if "scripts/tests" in name:
         return "scripts/tests"
     if "z3test" in name:
         return "z3test/scripts/proofs"
-    return "examples/python"
+    return "lean/python"
 
 
 def parse_log(text):

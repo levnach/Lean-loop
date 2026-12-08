@@ -34,7 +34,7 @@ class VerifySummaryTest(unittest.TestCase):
             (d / "matrix.jsonl").write_text("".join(json.dumps(r) + "\n" for r in matrix_rows))
             args = [sys.executable, str(TOOL), d / "verify.log", d / "matrix.jsonl", d / "v.json", d / "v.md"]
             if reruns is not None:
-                (d / "rerun.log").write_text("".join(f"RERUN | examples/python | {t} | {r}\n" for t, r in reruns.items()))
+                (d / "rerun.log").write_text("".join(f"RERUN | lean/python | {t} | {r}\n" for t, r in reruns.items()))
                 args += ["--rerun", d / "rerun.log"]
             verdict = subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip()
             return verdict, json.loads((d / "v.json").read_text()), (d / "v.md").read_text()
@@ -67,7 +67,7 @@ class VerifySummaryTest(unittest.TestCase):
                                                         *suite(466, "FAILED (failures=1, skipped=6)", FLAKY)], 954))
         verdict, data, _ = self.run_tool(text)
         self.assertEqual(verdict, "rerun")
-        self.assertEqual(data["rerun"], [{"dir": "examples/python", "test": FLAKY}])
+        self.assertEqual(data["rerun"], [{"dir": "lean/python", "test": FLAKY}])
         verdict, _, md = self.run_tool(text, reruns={FLAKY: "pass"})
         self.assertEqual(verdict, "pass")
         self.assertIn("459 of 460 passed, 6 skipped (954 s); passed on rerun, see below", md)

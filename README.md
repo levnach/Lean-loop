@@ -13,8 +13,8 @@ verification in the fork `levnach/z3`, one pull request per iteration.
    updated.
 3. **Test generator agent** picks one gap (guided by `doc/lean-proof-plan.md`,
    `state/BACKLOG.md`, `state/SCALE.md`, and the current focus in its prompt),
-   commits only tests that pin it (`examples/python/test_*.py`,
-   `examples/python/data/`, `lean_test_support.py`, `scripts/tests/`), and
+   commits only tests that pin it (`lean/python/test_*.py`,
+   `lean/python/data/`, `lean_test_support.py`, `scripts/tests/`), and
    writes `TESTS.md` and `PINNED_TESTS.txt` (at most `PINNED_TESTS_MAX` unittest
    ids). The driver accepts the round only if nothing else changed and every
    listed test fails or times out on the base build (`PINNED_base.md`, logs in

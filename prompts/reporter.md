@@ -36,11 +36,11 @@ Every statement must be supported by the inputs; where something is unknown, say
 ## Producing the worked example
 Work in {{ITER_DIR}}/scratch/report/ (create it). The z3 binary is at {{BUILD_DIR}}/z3 and PYTHONPATH already points at the Python bindings.
 - "After" (current code, already checked out): from {{REPO_DIR}} run
-  `python3 examples/python/proof_certificate.py {{ITER_DIR}}/scratch/report/example.smt2 > {{ITER_DIR}}/scratch/report/example.json`, then
-  `python3 examples/python/proof_to_lean.py {{ITER_DIR}}/scratch/report/example.smt2 {{ITER_DIR}}/scratch/report/example.json -o {{ITER_DIR}}/scratch/report/example.lean`, then
+  `python3 {{TOOLS_DIR}}/proof_certificate.py {{ITER_DIR}}/scratch/report/example.smt2 > {{ITER_DIR}}/scratch/report/example.json`, then
+  `python3 {{TOOLS_DIR}}/proof_to_lean.py {{ITER_DIR}}/scratch/report/example.smt2 {{ITER_DIR}}/scratch/report/example.json -o {{ITER_DIR}}/scratch/report/example.lean`, then
   `./scripts/check_lean.sh {{ITER_DIR}}/scratch/report/example.lean` to confirm Lean accepts it. Quote from example.lean.
 - "Before" (the PR's base before any of its commits): extract the pre-change scripts without touching the checkout:
-  `mkdir -p {{ITER_DIR}}/scratch/report/old && for f in $(git ls-tree --name-only {{CHANGE_BASE_SHA}} examples/python/ | grep -E 'proof.*\.py$'); do git show {{CHANGE_BASE_SHA}}:$f > {{ITER_DIR}}/scratch/report/old/$(basename $f); done`,
+  `mkdir -p {{ITER_DIR}}/scratch/report/old && for f in $(git ls-tree --name-only {{CHANGE_BASE_SHA}} {{TOOLS_DIR}}/ | grep -E 'proof.*\.py$'); do git show {{CHANGE_BASE_SHA}}:$f > {{ITER_DIR}}/scratch/report/old/$(basename $f); done`,
   then run `python3 {{ITER_DIR}}/scratch/report/old/proof_certificate.py {{ITER_DIR}}/scratch/report/example.smt2` and, if that succeeds, the old proof_to_lean.py the same way. Quote the first error line or rejection message. If the old code accepted the input, pick a different input.
 - If any step cannot be run, say so in the section and quote the PR's test instead of inventing output.
 - For a native C++ checker fix that does not change Lean reconstruction, use the real native hint, regression, and before/after checker output instead of inventing a newly certified Lean example.
