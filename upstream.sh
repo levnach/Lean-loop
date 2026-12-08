@@ -89,6 +89,8 @@ fail() {
     exit 1
 }
 
+trap 'publish_dashboard $$' EXIT
+
 # --- 1. The batch ------------------------------------------------------------------------------
 [[ ! -s "$STATE_DIR/UPSTREAM_PR" ]] || { echo "state/UPSTREAM_PR exists: an upstream batch is already open" >&2; exit 1; }
 repo_git fetch -q origin
@@ -124,7 +126,8 @@ PUSH_BRANCH=$BRANCH
 (( DRY_RUN )) && PUSH_BRANCH="tmp-upstream-dry-run-$$"
 repo_git push -q origin "$HEAD_SHA:refs/heads/$PUSH_BRANCH" 2>> "$ITER_LOG" || fail "could not push $PUSH_BRANCH to the fork"
 cleanup_tmp() { (( DRY_RUN )) && repo_git push -q origin --delete "$PUSH_BRANCH" 2>/dev/null || true; }
-trap cleanup_tmp EXIT
+trap 'cleanup_tmp; publish_dashboard $$' EXIT
+publish_dashboard
 summary() { python3 "$LOOP_DIR/tools/verify_summary.py" "$BDIR/verify.log" "$BDIR/matrix.jsonl" "$BDIR/VERIFY.json" "$BDIR/VERIFY.md" "$@"; }
 rerun_script() {
     cat > "$BDIR/rerun.sh" <<'EOF2'

@@ -17,6 +17,10 @@ source "$LOOP_DIR/config.env"
 MAX="${1:-30}"
 STATE_DIR="$LOOP_DIR/state"
 OUT="$LOOP_DIR/logs/run_until_upstream.log"
+# The status page (tools/publish_dashboard.sh) is refreshed when the runner stops; loop.sh and
+# upstream.sh refresh it at their own milestones.
+dashboard() { ( DASHBOARD_IGNORE_PIDS="$$" "$LOOP_DIR/tools/publish_dashboard.sh" >/dev/null 2>&1 & ) || true; }
+trap dashboard EXIT
 say() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$OUT" >&2; }
 rgit() { git -C "$LOOP_DIR/repo" "$@"; }
 batch_size() {

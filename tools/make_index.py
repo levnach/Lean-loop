@@ -31,8 +31,10 @@ for m in metas:
         "</tr>"
     )
 overview = ""
+if os.path.exists(os.path.join(pages, "dashboard.html")):
+    overview += '<p>Current state: <a href="dashboard.html">dashboard</a></p>'
 if os.path.exists(os.path.join(pages, "reports", "lean-overview.html")):
-    overview = '<p>Project overview: <a href="reports/lean-overview.html">Certifying Z3 unsat results with Lean</a></p>'
+    overview += '<p>Project overview: <a href="reports/lean-overview.html">Certifying Z3 unsat results with Lean</a></p>'
 
 if not rows:
     rows.append('<tr><td colspan="6">No reports yet.</td></tr>')

@@ -11,6 +11,13 @@ log() {
 
 die() { log "FATAL: $*"; exit 1; }
 
+# publish_dashboard [PID...]: refresh the status page (tools/publish_dashboard.sh) in the
+# background; it never fails or delays the caller. The PIDs are processes about to exit (an EXIT
+# trap), which the page must not show as running.
+publish_dashboard() {
+    ( DASHBOARD_IGNORE_PIDS="$*" "$LOOP_DIR/tools/publish_dashboard.sh" >/dev/null 2>&1 & ) || true
+}
+
 # gh against the fork, run outside the clone so that gh never touches local branches.
 ghf() { (cd "$LOOP_DIR" && gh -R "$FORK" "$@"); }
 ghp() { (cd "$LOOP_DIR" && gh -R "${PR_REPO:-$FORK}" "$@"); }

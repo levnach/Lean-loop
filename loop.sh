@@ -73,6 +73,7 @@ run_iteration() {
     mkdir -p "$ITER_DIR"
     export ITER ITER_ID ITER_DIR BRANCH
     log "=== iteration $ITER: branch $BRANCH ==="
+    publish_dashboard
 
     if (( RESUME )) && [[ "$ITER" == "$START" ]]; then
         # Resume an iteration whose agents finished but whose push or PR failed.
@@ -224,6 +225,7 @@ run_iteration() {
         "local gate" "$REPORT_URL" >> "$STATE_DIR/HISTORY.md"
     refresh_merged_report_async
     log "=== iteration $ITER merged PR #$PR_NUMBER; the report at $REPORT_URL is being refreshed in the background ==="
+    publish_dashboard
 }
 
 main() {

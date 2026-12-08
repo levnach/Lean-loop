@@ -67,6 +67,26 @@ verification in the fork `levnach/z3`, one pull request per iteration.
    `https://levnach.github.io/z3/reports/pr-N.html`, with an index at `/`.
    Corresponding upstream reports use `reports/upstream/pr-N.html`.
 
+## Dashboard
+
+`https://levnach.github.io/z3/dashboard.html` shows the current state on one page:
+- whether a runner, `loop.sh` or `upstream.sh` is alive, and its latest step;
+- the hand-written note `state/FOCUS.md` on what comes next;
+- the last upstream batch PR and its checks;
+- the fork against upstream, with the loop PRs not yet in a batch;
+- upstream master's CI;
+- the last local gate;
+- iterations and agent cost per day over 14 days;
+- recent `state/HISTORY.md` entries;
+- the `[priority]` entries of `state/BACKLOG.md`.
+
+`tools/make_dashboard.py` builds the page from those files and `gh`. `tools/publish_dashboard.sh`
+pushes it to gh-pages under the pages lock. `loop.sh` (iteration start and merge), `upstream.sh`
+(verification start and exit) and the runner (exit) call it in the background, so the page
+follows the loop without delaying it. Run it by hand after changing `state/FOCUS.md`.
+`tools/publish_dashboard.sh --local` only rewrites `pages/dashboard.html`, for viewing without
+the 10 to 25 minutes GitHub Pages takes to publish.
+
 ## Upstream batches
 
 `run_until_upstream.sh` runs iterations one at a time and submits the fork's
@@ -111,6 +131,7 @@ table, fork PR texts, description, `upstream.log`); runner log
                               # iterate; open the upstream PR at C++ or 15 commits
     ./upstream.sh --dry-run   # verify and describe the current batch, no PR
     ./run_until_cpp.sh        # (older) stop at a ready C++ PR, open nothing upstream
+    tools/publish_dashboard.sh  # refresh the dashboard (--local: only pages/dashboard.html)
     ./loop.sh --start 5 --resume --stop-on-cpp  # retry publication, reusing a draft
 
 Loop helper tests: `python3 -m unittest discover -s tests`.
