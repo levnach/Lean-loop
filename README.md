@@ -69,21 +69,20 @@ verification in the fork `levnach/z3`, one pull request per iteration.
 
 ## Dashboard
 
-`https://levnach.github.io/z3/dashboard.html` shows the current state on one page:
-- whether a runner, `loop.sh` or `upstream.sh` is alive, and its latest step;
-- the hand-written note `state/FOCUS.md` on what comes next;
-- the last upstream batch PR and its checks;
-- the fork against upstream, with the loop PRs not yet in a batch;
-- upstream master's CI;
-- the last local gate;
-- iterations and agent cost per day over 14 days;
-- recent `state/HISTORY.md` entries;
-- the `[priority]` entries of `state/BACKLOG.md`.
+`https://levnach.github.io/z3/dashboard.html` is one short page:
+- one status line: is the loop running, loop PRs merged, the last upstream batch;
+- the supported logics, per pipeline;
+- each pipeline (the tactic pipeline, the verified checker): what it does, and per logic how
+  many SMT-LIB sample files it certifies, with the median and maximum check time and the
+  maximum end-to-end time.
 
-`tools/make_dashboard.py` builds the page from those files and `gh`. `tools/publish_dashboard.sh`
+`tools/make_dashboard.py` builds the page without `gh`: the tactic pipeline's numbers from the
+"Files" table of `state/SCALE.md`, the verified checker's from `state/CHECKER.md` (same
+layout, one row per file). The logic list and the pipeline descriptions are constants at the
+top of the script; edit them when a pipeline gains a logic. `tools/publish_dashboard.sh`
 pushes it to gh-pages under the pages lock. `loop.sh` (iteration start and merge), `upstream.sh`
 (verification start and exit) and the runner (exit) call it in the background, so the page
-follows the loop without delaying it. Run it by hand after changing `state/FOCUS.md`.
+follows the loop without delaying it. Run it by hand after changing `state/CHECKER.md`.
 `tools/publish_dashboard.sh --local` only rewrites `pages/dashboard.html`, for viewing without
 the 10 to 25 minutes GitHub Pages takes to publish.
 
