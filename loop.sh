@@ -223,8 +223,14 @@ run_iteration() {
     printf '| %s | %s | [#%s](%s) %s | %s | %s | %s |\n' \
         "$ITER" "$(date '+%Y-%m-%d %H:%M')" "$PR_NUMBER" "$PR_URL" "$PR_TITLE" "$MERGE_SHA" \
         "local gate" "$REPORT_URL" >> "$STATE_DIR/HISTORY.md"
-    refresh_merged_report_async
-    log "=== iteration $ITER merged PR #$PR_NUMBER; the report at $REPORT_URL is being refreshed in the background ==="
+    if [[ "${REPORTER_ENABLED:-1}" == 1 ]]; then
+        refresh_merged_report_async
+        log "=== iteration $ITER merged PR #$PR_NUMBER; the report at $REPORT_URL is being refreshed in the background ==="
+    else  # the page is the PR description: cheap, so it is refreshed here
+        { generate_report && publish_report "$PR_NUMBER"; } \
+            || log "could not refresh the report page of merged PR #$PR_NUMBER; the pre-merge page stays at $REPORT_URL"
+        log "=== iteration $ITER done: PR #$PR_NUMBER merged, report $REPORT_URL ==="
+    fi
     publish_dashboard
 }
 

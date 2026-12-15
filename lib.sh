@@ -97,6 +97,11 @@ valid_report() {
 
 generate_report() {
     report_context || return 1
+    if [[ "${REPORTER_ENABLED:-1}" != 1 ]]; then  # config.env: no reporter agent since 2026-12-14
+        python3 "$LOOP_DIR/tools/fallback_report.py" "$ITER_DIR" || return 1
+        valid_report
+        return
+    fi
     local before; before=$(repo_git rev-parse HEAD) || return 1
     run_agent reporter || log "reporter exited with an error; checking its output"
     if [[ "$(repo_git rev-parse HEAD)" != "$before" || -n "$(repo_git status --porcelain)" ]]; then
