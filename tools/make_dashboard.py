@@ -116,7 +116,8 @@ def arena_results():
 
 
 def rule_rows(rows):
-    """Per group of rules: rules, with a unit test, unit tests, accepted by the tactic pipeline (the
+    """Per group of rules: rules, with a unit test, unit tests (those whose input no other rule's test
+    shares, in parentheses), accepted by the tactic pipeline (the
     scripts route), accepted by the verified checker (of the clause-log rules it applies to)."""
     groups, out = {}, []
     for row in rows:
@@ -124,16 +125,18 @@ def rule_rows(rows):
 
     def counts(members):
         applicable = [r for r in members if r.get("verified", "N/A") != "N/A"]
-        return [len(members), sum(bool(r["instances"]) for r in members), sum(len(r.get("tests") or []) for r in members),
+        tests = [t for r in members for t in r.get("tests") or []]
+        return [len(members), sum(bool(r["instances"]) for r in members),
+                "%d (%d)" % (len(tests), sum(not t.get("shared_with") for t in tests)),
                 sum(r["status"] == "ACCEPT" for r in members),
                 sum(r.get("verified") == "ACCEPT" for r in applicable), len(applicable)]
 
     for group, members in groups.items():
         n, cased, tests, scripts, verified, applicable = counts(members)
-        out.append([html.escape(group), str(n), "%d / %d" % (cased, n), str(tests), "%d / %d" % (scripts, n),
+        out.append([html.escape(group), str(n), "%d / %d" % (cased, n), tests, "%d / %d" % (scripts, n),
                     "%d / %d" % (verified, applicable) if applicable else "-"])
     n, cased, tests, scripts, verified, applicable = counts(rows)
-    out.append(["<b>all</b>", "<b>%d</b>" % n, "<b>%d / %d</b>" % (cased, n), "<b>%d</b>" % tests,
+    out.append(["<b>all</b>", "<b>%d</b>" % n, "<b>%d / %d</b>" % (cased, n), "<b>%s</b>" % tests,
                 "<b>%d / %d</b>" % (scripts, n),
                 "<b>%d / %d</b>" % (verified, applicable)])
     return out
@@ -202,7 +205,8 @@ if arena:
              % (html.escape(arena["timestamp"][:10]), html.escape((arena.get("revision") or "?")[:9]),
                 html.escape(str(arena.get("round", ""))),
                 ' <b>Unsound: %s.</b>' % html.escape(", ".join(unsound)) if unsound else "",
-                table(["group", "rules", "with a unit test", "unit tests", "tactic pipeline", "verified checker"],
+                table(["group", "rules", "with a unit test", "unit tests (aimed at their rule)", "tactic pipeline",
+                       "verified checker"],
                       rule_rows(arena["rows"]))))
     if gaps:
         rules += '<p class="m">No unit test yet: %s.</p>' % ", ".join("<code>%s</code>" % html.escape(k) for k in gaps)

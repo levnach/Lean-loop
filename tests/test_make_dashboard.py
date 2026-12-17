@@ -43,7 +43,8 @@ class Dashboard(unittest.TestCase):
 
             def rule(key, group, status, verified="N/A", tested=True, problems=()):
                 slug = key.replace(" ", "-")
-                tests = [dict(name="t1", problems=[]), dict(name="t2", problems=list(problems))] if tested else []
+                tests = [dict(name="t1", problems=[]),
+                         dict(name="t2", problems=list(problems), shared_with=["x/t2"])] if tested else []
                 return dict(key=key, slug=slug, group=group, status=status, verified=verified,
                             instances=[dict(test="t1")] if tested else [], tests=tests)
             rows = [rule("asserted", "Assertions", "ACCEPT"), rule("goal", "Assertions", "NO CASE", tested=False),
@@ -57,9 +58,9 @@ class Dashboard(unittest.TestCase):
             subprocess.run(git + ["add", "-A"], check=True)
             subprocess.run(git + ["commit", "-q", "-m", "results"], check=True)
             page = self.build(loop)
-        self.assertIn("<td>Assertions</td><td>2</td><td>1 / 2</td><td>2</td><td>1 / 2</td><td>-</td>", page)
-        self.assertIn("<td>Clause log</td><td>3</td><td>3 / 3</td><td>6</td><td>2 / 3</td><td>1 / 3</td>", page)
-        self.assertIn("<b>5</b></td><td><b>4 / 5</b></td><td><b>8</b></td><td><b>3 / 5</b></td><td><b>1 / 3</b>", page)
+        self.assertIn("<td>Assertions</td><td>2</td><td>1 / 2</td><td>2 (1)</td><td>1 / 2</td><td>-</td>", page)
+        self.assertIn("<td>Clause log</td><td>3</td><td>3 / 3</td><td>6 (3)</td><td>2 / 3</td><td>1 / 3</td>", page)
+        self.assertIn("<b>5</b></td><td><b>4 / 5</b></td><td><b>8 (4)</b></td><td><b>3 / 5</b></td><td><b>1 / 3</b>", page)
         self.assertIn("No unit test yet: <code>goal</code>.", page)
         self.assertIn("do not meet their test.json: <code>log-cut/t2</code>.", page)
         self.assertIn("<b>Unsound: log nla.</b>", page)
