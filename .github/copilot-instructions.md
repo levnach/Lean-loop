@@ -55,11 +55,14 @@ first on `PATH` (see `tests/test_make_dashboard.py`, `tests/test_reports.py`).
 ## Conventions
 
 - **Lean coverage is measured per inference rule, not per benchmark.** The fork's Lean Arena
-  (`LeanArena.md`, `lean/python/lean_arena.py`, `lean/python/test_proof_to_lean_arena.py`) is a
-  catalog of Z3's inference rules; each rule has a directory
-  `lean/python/data/arena/rules/<slug>/` of standalone unsat `.smt2` files that make Z3 use that
-  rule. An empty directory is reported as NO CASE (a gap). The dashboard and the test generator's
-  focus are both driven by this catalog.
+  (`LeanArena.md`) keeps its tests as data apart from the runner (`lean/python/lean_arena.py`,
+  `lean/python/test_proof_to_lean_arena.py`): the rule catalog is
+  `lean/python/data/arena/catalog.json`, and each unit test is a directory
+  `lean/python/data/arena/rules/<slug>/<test>/` with `input.smt2` (standalone unsat input that
+  makes Z3 use the rule) and `test.json` (`rule`, `description`, `expect: {route: {class:
+  ACCEPT|PARTIAL}}`). A rule with no test directory is NO CASE (a gap). Gaps are pinned by data
+  (an `ACCEPT` expectation); the unittest id is `TestLeanArena.test_<slug>__<test>`. The
+  dashboard and the test generator's focus are both driven by this catalog.
 - **Reports before ready.** A loop PR stays a draft until its numbered HTML report is live on
   gh-pages and linked in the PR description; a publication failure leaves the draft for
   `./loop.sh --start N --resume`. Open reports must not claim a merge or completed CI.

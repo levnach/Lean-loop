@@ -73,9 +73,16 @@ verification in the fork `levnach/z3`, one pull request per iteration.
 - one status line: is the loop running, loop PRs merged, the last upstream batch;
 - the supported logics, per pipeline;
 - coverage by inference rule, not by benchmark: per group of the Lean Arena's catalog of Z3's
-  inference rules (`LeanArena.md` on the fork), how many rules have a case (a unit test of
-  their own, `lean/python/data/arena/rules/SLUG/*.smt2`) and how many the tactic pipeline and
-  the verified checker accept, with the rules that have no case yet;
+  inference rules (`LeanArena.md` on the fork), how many rules have a unit test of their own,
+  how many unit tests there are, and how many rules the tactic pipeline and the verified checker
+  accept, with the rules that have no unit test yet and the unit tests that fail their
+  expectations. On the fork the tests are data, apart from the code that runs them: the
+  catalog is `lean/python/data/arena/catalog.json`, and each unit test is a directory
+  `lean/python/data/arena/rules/SLUG/TEST/` holding `input.smt2` (a standalone unsat input
+  that makes Z3 use the rule) and `test.json` (the rule, and the status each class of its
+  steps must reach per route). The test generator pins a gap by adding such a directory or an
+  `ACCEPT` expectation; the pinned id is
+  `test_proof_to_lean_arena.TestLeanArena.test_SLUG__TEST`;
 - each pipeline (the tactic pipeline, the verified checker): what it does.
 
 `tools/make_dashboard.py` builds the page without `gh`, from `lean/arena/results.json` of the

@@ -41,12 +41,14 @@ class Dashboard(unittest.TestCase):
             repo = Path(loop, "repo")
             (repo / "lean" / "arena").mkdir(parents=True)
 
-            def rule(key, group, status, verified="N/A", tested=True):
-                return dict(key=key, group=group, status=status, verified=verified,
-                            instances=[dict(fixture="c")] if tested else [])
+            def rule(key, group, status, verified="N/A", tested=True, problems=()):
+                slug = key.replace(" ", "-")
+                tests = [dict(name="t1", problems=[]), dict(name="t2", problems=list(problems))] if tested else []
+                return dict(key=key, slug=slug, group=group, status=status, verified=verified,
+                            instances=[dict(test="t1")] if tested else [], tests=tests)
             rows = [rule("asserted", "Assertions", "ACCEPT"), rule("goal", "Assertions", "NO CASE", tested=False),
                     rule("log farkas", "Clause log", "ACCEPT", "ACCEPT"),
-                    rule("log cut", "Clause log", "ACCEPT", "FAIL"),
+                    rule("log cut", "Clause log", "ACCEPT", "FAIL", problems=["t2: expected ACCEPT, got FAIL"]),
                     rule("log nla", "Clause log", "FAIL", "UNSOUND")]
             (repo / "lean" / "arena" / "results.json").write_text(json.dumps(dict(
                 timestamp="2026-12-16T00:00:00", revision="0123456789abc", round="r1", rows=rows)))
@@ -55,10 +57,11 @@ class Dashboard(unittest.TestCase):
             subprocess.run(git + ["add", "-A"], check=True)
             subprocess.run(git + ["commit", "-q", "-m", "results"], check=True)
             page = self.build(loop)
-        self.assertIn("<td>Assertions</td><td>2</td><td>1 / 2</td><td>1 / 2</td><td>-</td>", page)
-        self.assertIn("<td>Clause log</td><td>3</td><td>3 / 3</td><td>2 / 3</td><td>1 / 3</td>", page)
-        self.assertIn("<b>5</b></td><td><b>4 / 5</b></td><td><b>3 / 5</b></td><td><b>1 / 3</b>", page)
-        self.assertIn("No case yet: <code>goal</code>.", page)
+        self.assertIn("<td>Assertions</td><td>2</td><td>1 / 2</td><td>2</td><td>1 / 2</td><td>-</td>", page)
+        self.assertIn("<td>Clause log</td><td>3</td><td>3 / 3</td><td>6</td><td>2 / 3</td><td>1 / 3</td>", page)
+        self.assertIn("<b>5</b></td><td><b>4 / 5</b></td><td><b>8</b></td><td><b>3 / 5</b></td><td><b>1 / 3</b>", page)
+        self.assertIn("No unit test yet: <code>goal</code>.", page)
+        self.assertIn("do not meet their test.json: <code>log-cut/t2</code>.", page)
         self.assertIn("<b>Unsound: log nla.</b>", page)
         self.assertIn("<code>012345678</code>", page)
         self.assertIn("1 loop PRs merged on the fork", page)

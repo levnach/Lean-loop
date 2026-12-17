@@ -4,7 +4,9 @@ usage: make_dashboard.py LOOP_DIR OUTPUT.html
 
 The page lists the supported logics, describes each pipeline, and reports coverage by
 inference rule, not by benchmark: per group of the Lean Arena's catalog of Z3's inference rules,
-how many rules have a case (a unit test of their own) and how many each pipeline accepts. Sources:
+how many rules have a unit test of their own (a directory of the fork's
+lean/python/data/arena/rules/SLUG/TEST: an input and what it expects), how many unit tests there are,
+and how many rules each pipeline accepts. Sources:
 - lean/arena/results.json of the fork's master in the loop's checkout (ARENA_REF, default
   origin/master): the Lean Arena (LeanArena.md, lean/python/lean_arena.py);
 - state/HISTORY.md and the process table: one status line for the loop.
@@ -114,24 +116,25 @@ def arena_results():
 
 
 def rule_rows(rows):
-    """Per group of rules: rules, with a case, accepted by the tactic pipeline (the scripts route),
-    accepted by the verified checker (of the clause-log rules it applies to)."""
+    """Per group of rules: rules, with a unit test, unit tests, accepted by the tactic pipeline (the
+    scripts route), accepted by the verified checker (of the clause-log rules it applies to)."""
     groups, out = {}, []
     for row in rows:
         groups.setdefault(row["group"], []).append(row)
 
     def counts(members):
         applicable = [r for r in members if r.get("verified", "N/A") != "N/A"]
-        return [len(members), sum(bool(r["instances"]) for r in members),
+        return [len(members), sum(bool(r["instances"]) for r in members), sum(len(r.get("tests") or []) for r in members),
                 sum(r["status"] == "ACCEPT" for r in members),
                 sum(r.get("verified") == "ACCEPT" for r in applicable), len(applicable)]
 
     for group, members in groups.items():
-        n, cased, scripts, verified, applicable = counts(members)
-        out.append([html.escape(group), str(n), "%d / %d" % (cased, n), "%d / %d" % (scripts, n),
+        n, cased, tests, scripts, verified, applicable = counts(members)
+        out.append([html.escape(group), str(n), "%d / %d" % (cased, n), str(tests), "%d / %d" % (scripts, n),
                     "%d / %d" % (verified, applicable) if applicable else "-"])
-    n, cased, scripts, verified, applicable = counts(rows)
-    out.append(["<b>all</b>", "<b>%d</b>" % n, "<b>%d / %d</b>" % (cased, n), "<b>%d / %d</b>" % (scripts, n),
+    n, cased, tests, scripts, verified, applicable = counts(rows)
+    out.append(["<b>all</b>", "<b>%d</b>" % n, "<b>%d / %d</b>" % (cased, n), "<b>%d</b>" % tests,
+                "<b>%d / %d</b>" % (scripts, n),
                 "<b>%d / %d</b>" % (verified, applicable)])
     return out
 
@@ -192,15 +195,20 @@ arena = arena_results()
 if arena:
     gaps = [row["key"] for row in arena["rows"] if not row["instances"]]
     unsound = [row["key"] for row in arena["rows"] if "UNSOUND" in (row["status"], row.get("verified"))]
+    failing = ["%s/%s" % (row["slug"], test["name"]) for row in arena["rows"]
+               for test in row.get("tests") or [] if test.get("problems")]
     rules = ("<p>Measured %s on <code>%s</code> (round %s). A rule counts for a pipeline when every unit "
              "test of the rule checks and every wrong variant of it is rejected.%s</p>%s"
              % (html.escape(arena["timestamp"][:10]), html.escape((arena.get("revision") or "?")[:9]),
                 html.escape(str(arena.get("round", ""))),
                 ' <b>Unsound: %s.</b>' % html.escape(", ".join(unsound)) if unsound else "",
-                table(["group", "rules", "with a case", "tactic pipeline", "verified checker"],
+                table(["group", "rules", "with a unit test", "unit tests", "tactic pipeline", "verified checker"],
                       rule_rows(arena["rows"]))))
     if gaps:
-        rules += '<p class="m">No case yet: %s.</p>' % ", ".join("<code>%s</code>" % html.escape(k) for k in gaps)
+        rules += '<p class="m">No unit test yet: %s.</p>' % ", ".join("<code>%s</code>" % html.escape(k) for k in gaps)
+    if failing:
+        rules += '<p><b>Unit tests that do not meet their test.json: %s.</b></p>' % ", ".join(
+            "<code>%s</code>" % html.escape(name) for name in failing)
 else:
     rules = "<p>No Lean Arena results found at %s.</p>" % html.escape(ARENA_REF)
 arena_page = (PAGES_URL.rstrip("/") + "/lean-arena/progress.html") if PAGES_URL else "lean-arena/progress.html"
@@ -239,8 +247,9 @@ code {{ font-size: .85em; }}
 <p class="m">Coverage by inference rule, not by benchmark: a benchmark certifies only the rules its proof
 happens to use. The <a href="{html.escape(arena_page, True)}">Lean Arena</a> lists Z3's inference rules
 (the legacy proof object's rules and the clause log's, down to sub-rules such as a Tseitin gate or an
-arithmetic hint); each rule has its own cases, small SMT-LIB inputs that make Z3 use it, and each unit
-test checks one step of the rule in Lean.</p>
+arithmetic hint); each rule has its own unit tests, one directory each holding a small SMT-LIB input that
+makes Z3 use the rule and what the test expects, and each test checks the rule's steps in that input on
+their own.</p>
 {rules}
 
 {"".join(sections)}
