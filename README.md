@@ -72,17 +72,20 @@ verification in the fork `levnach/z3`, one pull request per iteration.
 `https://levnach.github.io/z3/dashboard.html` is one short page:
 - one status line: is the loop running, loop PRs merged, the last upstream batch;
 - the supported logics, per pipeline;
-- each pipeline (the tactic pipeline, the verified checker): what it does, and per logic how
-  many SMT-LIB sample files it certifies, with the median and maximum check time and the
-  maximum end-to-end time.
+- coverage by inference rule, not by benchmark: per group of the Lean Arena's catalog of Z3's
+  inference rules (`LeanArena.md` on the fork), how many rules have a case (a unit test of
+  their own, `lean/python/data/arena/rules/SLUG/*.smt2`) and how many the tactic pipeline and
+  the verified checker accept, with the rules that have no case yet;
+- each pipeline (the tactic pipeline, the verified checker): what it does.
 
-`tools/make_dashboard.py` builds the page without `gh`: the tactic pipeline's numbers from the
-"Files" table of `state/SCALE.md`, the verified checker's from `state/CHECKER.md` (same
-layout, one row per file). The logic list and the pipeline descriptions are constants at the
-top of the script; edit them when a pipeline gains a logic. `tools/publish_dashboard.sh`
+`tools/make_dashboard.py` builds the page without `gh`, from `lean/arena/results.json` of the
+fork's `master` in `repo/` (`ARENA_REF`, default `origin/master`). The logic list and the
+pipeline descriptions are constants at the top of the script; edit them when a pipeline gains a
+logic. `tools/publish_dashboard.sh` fetches the fork, copies the Lean Arena page
+(`doc/lean-arena/progress.html`) to `lean-arena/progress.html`, and
 pushes it to gh-pages under the pages lock. `loop.sh` (iteration start and merge), `upstream.sh`
 (verification start and exit) and the runner (exit) call it in the background, so the page
-follows the loop without delaying it. Run it by hand after changing `state/CHECKER.md`.
+follows the loop without delaying it. Run it by hand after pushing new arena results to the fork.
 `tools/publish_dashboard.sh --local` only rewrites `pages/dashboard.html`, for viewing without
 the 10 to 25 minutes GitHub Pages takes to publish.
 

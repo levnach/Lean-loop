@@ -2,19 +2,20 @@
 
 usage: make_dashboard.py LOOP_DIR OUTPUT.html
 
-The page lists the supported logics, describes each pipeline, and gives per logic how many
-SMT-LIB sample benchmarks the pipeline certifies and how fast. Sources:
-- state/SCALE.md, table "Files": the tactic pipeline (export, then `lean` on the text);
-- state/CHECKER.md: the verified checker (clause log and normalizer, then `z3check`);
+The page lists the supported logics, describes each pipeline, and reports coverage by
+inference rule, not by benchmark: per group of the Lean Arena's catalog of Z3's inference rules,
+how many rules have a case (a unit test of their own) and how many each pipeline accepts. Sources:
+- lean/arena/results.json of the fork's master in the loop's checkout (ARENA_REF, default
+  origin/master): the Lean Arena (LeanArena.md, lean/python/lean_arena.py);
 - state/HISTORY.md and the process table: one status line for the loop.
 Nothing here queries GitHub. Absolute paths are cut to the loop directory: the page is public.
 """
 import datetime as dt
 import glob
 import html
+import json
 import os
 import re
-import statistics
 import subprocess
 import sys
 
@@ -32,6 +33,7 @@ def config(name, default=""):
 
 
 FORK, UPSTREAM, PAGES_URL = config("FORK", "levnach/z3"), config("UPSTREAM", "Z3Prover/z3"), config("PAGES_URL")
+ARENA_REF = os.environ.get("ARENA_REF", "origin/master")
 _local = dt.datetime.now().astimezone()
 STAMP = "%s %s" % (_local.strftime("%Y-%m-%d %H:%M"), _local.tzname() or "")
 
@@ -62,8 +64,9 @@ PIPELINES = [
         check="Lean check", produce="Z3 + export"),
     dict(
         key="checker", name="2. Verified checker",
-        status=('integers merged on the fork (<a href="https://github.com/%s/pull/164">#164</a>); '
-                "reals on branch <code>lean-checker-reals</code>" % FORK),
+        status=('on the fork: integers in <a href="https://github.com/%s/pull/164">#164</a>, '
+                'reals in <a href="https://github.com/%s/pull/166">#166</a>; upstream with the next batch'
+                % (FORK, FORK)),
         how=("Z3 clause log &rarr; untrusted normalizer <code>z3cert.py</code> writes a certificate "
              "&rarr; <code>z3check</code>, a checker written in Lean with a proof of soundness, "
              "compiled (or run by <code>native_decide</code>). Trusted: about 770 lines of Lean "
@@ -99,74 +102,38 @@ def rows_of(text, header_first):
     return rows
 
 
-NUM = re.compile(r"\d+(?:\.\d+)?")
+def arena_results():
+    """The Lean Arena's results.json at ARENA_REF in the loop's checkout of the fork, or None."""
+    try:
+        text = subprocess.run(["git", "-C", os.path.join(LOOP, "repo"), "show",
+                               ARENA_REF + ":lean/arena/results.json"],
+                              capture_output=True, text=True, check=True).stdout
+        return json.loads(text)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None
 
 
-def tactic_results():
-    """{logic: [(verified, check_s, total_s, 0)]} from SCALE.md's file table, one per file."""
-    out = {}
-    for c in rows_of(read(os.path.join(STATE, "SCALE.md")), "file"):
-        if len(c) < 6:
-            continue
-        logic, exports, lean = c[1], c[3], c[5]
-        if "z3test" in c[0]:  # a regression input recorded next to the sample, not one of it
-            continue
-        # A file not checked again since an upstream move keeps its last measurement.
-        m = re.match(r"(?:not checked since [^(]*\(before, measured [\d-]+: )?"
-                     r"verifies(?: as \d+ modules)?, (\d+(?:\.\d+)?) s", lean)
-        ok = bool(m) and exports.startswith("yes")
-        check = total = None
-        if ok:
-            check = float(m.group(1))
-            stage = re.match(r"yes \(([^;)]*)", exports)  # the stage times, before any note
-            total = check + (sum(float(x) for x in NUM.findall(stage.group(1))) if stage else 0.0)
-        out.setdefault(logic, []).append((ok, check, total, 0))
+def rule_rows(rows):
+    """Per group of rules: rules, with a case, accepted by the tactic pipeline (the scripts route),
+    accepted by the verified checker (of the clause-log rules it applies to)."""
+    groups, out = {}, []
+    for row in rows:
+        groups.setdefault(row["group"], []).append(row)
+
+    def counts(members):
+        applicable = [r for r in members if r.get("verified", "N/A") != "N/A"]
+        return [len(members), sum(bool(r["instances"]) for r in members),
+                sum(r["status"] == "ACCEPT" for r in members),
+                sum(r.get("verified") == "ACCEPT" for r in applicable), len(applicable)]
+
+    for group, members in groups.items():
+        n, cased, scripts, verified, applicable = counts(members)
+        out.append([html.escape(group), str(n), "%d / %d" % (cased, n), "%d / %d" % (scripts, n),
+                    "%d / %d" % (verified, applicable) if applicable else "-"])
+    n, cased, scripts, verified, applicable = counts(rows)
+    out.append(["<b>all</b>", "<b>%d</b>" % n, "<b>%d / %d</b>" % (cased, n), "<b>%d / %d</b>" % (scripts, n),
+                "<b>%d / %d</b>" % (verified, applicable)])
     return out
-
-
-def checker_results():
-    """{logic: [(certified, check_s, total_s, obligations)]} from CHECKER.md, one per file."""
-    out = {}
-    for c in rows_of(read(os.path.join(STATE, "CHECKER.md")), "file"):
-        if len(c) < 7:
-            continue
-        many = re.search(r"\((\d+)\b[^)]*files?\)", c[0])  # a row standing for several files
-        try:
-            row = (c[6].startswith("certified"), float(c[4]), float(c[3]) + float(c[4]), int(c[5]))
-        except ValueError:
-            row = (False, None, None, 0)
-        out.setdefault(c[1], []).extend([row] * (int(many.group(1)) if many else 1))
-    return out
-
-
-def secs(s):
-    if s is None:
-        return "-"
-    if s < 1:
-        return "%d ms" % round(s * 1000)
-    if s < 100:
-        return "%.1f s" % s
-    if s < 3600:
-        return "%.1f min" % (s / 60)
-    return "%.1f h" % (s / 3600)
-
-
-def summary_rows(results):
-    rows, every = [], []
-    for logic in sorted(results):
-        files = results[logic]
-        every += files
-        done = [f for f in files if f[0]]
-        partial = sum(1 for f in done if f[3])
-        count = "%d / %d" % (len(done), len(files))
-        if partial:
-            count += ' <span class="m">(%d with assumed steps)</span>' % partial
-        checks, totals = [f[1] for f in done], [f[2] for f in done]
-        rows.append([html.escape(logic), count,
-                     "%s &middot; %s" % (secs(statistics.median(checks)), secs(max(checks))) if checks else "-",
-                     secs(max(totals)) if totals else "-"])
-    rows.append(["<b>all</b>", "<b>%d / %d</b>" % (sum(1 for f in every if f[0]), len(every)), "", ""])
-    return rows
 
 
 def table(header, rows):
@@ -219,15 +186,24 @@ if batches:
 
 # --- the page ---------------------------------------------------------------------------------
 logic_rows = [[html.escape(name), "&#10003;" if t else "", "&#10003;" if c else ""] for name, t, c in LOGICS]
-results = {"tactic": tactic_results(), "checker": checker_results()}
-sections = []
-for p in PIPELINES:
-    res = results[p["key"]]
-    body = (table(["logic", "certified / files", "%s: median &middot; max" % p["check"],
-                   "end to end (%s + check): max" % p["produce"]], summary_rows(res))
-            if res else "<p>No measurements recorded.</p>")
-    sections.append('<section><h2>%s</h2><p class="m">%s</p><p>%s</p>%s</section>'
-                    % (p["name"], p["status"], p["how"], body))
+sections = ['<section><h2>%s</h2><p class="m">%s</p><p>%s</p></section>' % (p["name"], p["status"], p["how"])
+            for p in PIPELINES]
+arena = arena_results()
+if arena:
+    gaps = [row["key"] for row in arena["rows"] if not row["instances"]]
+    unsound = [row["key"] for row in arena["rows"] if "UNSOUND" in (row["status"], row.get("verified"))]
+    rules = ("<p>Measured %s on <code>%s</code> (round %s). A rule counts for a pipeline when every unit "
+             "test of the rule checks and every wrong variant of it is rejected.%s</p>%s"
+             % (html.escape(arena["timestamp"][:10]), html.escape((arena.get("revision") or "?")[:9]),
+                html.escape(str(arena.get("round", ""))),
+                ' <b>Unsound: %s.</b>' % html.escape(", ".join(unsound)) if unsound else "",
+                table(["group", "rules", "with a case", "tactic pipeline", "verified checker"],
+                      rule_rows(arena["rows"]))))
+    if gaps:
+        rules += '<p class="m">No case yet: %s.</p>' % ", ".join("<code>%s</code>" % html.escape(k) for k in gaps)
+else:
+    rules = "<p>No Lean Arena results found at %s.</p>" % html.escape(ARENA_REF)
+arena_page = (PAGES_URL.rstrip("/") + "/lean-arena/progress.html") if PAGES_URL else "lean-arena/progress.html"
 
 reports = (PAGES_URL.rstrip("/") + "/") if PAGES_URL else "index.html"
 doc = f"""<!DOCTYPE html>
@@ -259,11 +235,15 @@ code {{ font-size: .85em; }}
 {table(["logic", "tactic pipeline", "verified checker"], logic_rows)}
 <p class="m">Not yet: {NOT_YET}.</p>
 
-{"".join(sections)}
+<h2>Inference rules</h2>
+<p class="m">Coverage by inference rule, not by benchmark: a benchmark certifies only the rules its proof
+happens to use. The <a href="{html.escape(arena_page, True)}">Lean Arena</a> lists Z3's inference rules
+(the legacy proof object's rules and the clause log's, down to sub-rules such as a Tseitin gate or an
+arithmetic hint); each rule has its own cases, small SMT-LIB inputs that make Z3 use it, and each unit
+test checks one step of the rule in Lean.</p>
+{rules}
 
-<p class="m">Benchmarks: the SMT-LIB sample in Z3test (<code>regressions/smtlib-sample</code>, 25 unsat
-files per logic), measured one file at a time. A file counts when Lean checks its proof; "assumed
-steps" are input clauses the checker's theorem takes as hypotheses.</p>
+{"".join(sections)}
 </main></body></html>
 """
 with open(OUT, "w", encoding="utf-8") as fh:

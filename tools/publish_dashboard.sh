@@ -27,9 +27,16 @@ fi
 pages_lock || exit 1
 trap pages_unlock EXIT
 git -C "$PAGES_DIR" pull -q --ff-only origin "$PAGES_BRANCH" 2>/dev/null || true
+# The rule coverage and the Lean Arena page come from the fork's master (ARENA_REF in make_dashboard.py).
+git -C "$LOOP_DIR/repo" fetch -q origin master 2>/dev/null || true
 python3 "$LOOP_DIR/tools/make_dashboard.py" "$LOOP_DIR" "$PAGES_DIR/dashboard.html" || exit 1
+mkdir -p "$PAGES_DIR/lean-arena"
+git -C "$LOOP_DIR/repo" show "${ARENA_REF:-origin/master}:doc/lean-arena/progress.html" \
+    > "$PAGES_DIR/lean-arena/progress.html.new" 2>/dev/null \
+    && mv "$PAGES_DIR/lean-arena/progress.html.new" "$PAGES_DIR/lean-arena/progress.html" \
+    || rm -f "$PAGES_DIR/lean-arena/progress.html.new"
 python3 "$LOOP_DIR/tools/make_index.py" "$PAGES_DIR" || exit 1
-git -C "$PAGES_DIR" add dashboard.html index.html || exit 1
+git -C "$PAGES_DIR" add dashboard.html index.html lean-arena || exit 1
 git -C "$PAGES_DIR" diff --cached --quiet && exit 0
 git -C "$PAGES_DIR" commit -q -m "Dashboard $(date '+%Y-%m-%d %H:%M')" || exit 1
 git -C "$PAGES_DIR" push -q origin "$PAGES_BRANCH" || exit 1
