@@ -42,6 +42,14 @@ fork_batch_prs() {
         sed -nE 's/.*\(#([0-9]+)\)$/\1/p' | awk '!seen[$0]++'
 }
 
+# True when every change on REF is already upstream, for example after its batch was merged as one
+# squash commit: merging REF into upstream/BASE_BRANCH then yields upstream's own tree.
+fork_merged_upstream() {  # ref
+    local merged
+    merged=$(repo_git merge-tree --write-tree "upstream/$BASE_BRANCH" "$1" 2>/dev/null) || return 1
+    [[ "$merged" == "$(repo_git rev-parse "upstream/$BASE_BRANCH^{tree}")" ]]
+}
+
 cpp_changed_files() {
     repo_git diff --name-only --no-renames "$1" -- \
         ':(glob,icase)**/*.c' ':(glob,icase)**/*.cc' ':(glob,icase)**/*.cpp' \
@@ -328,10 +336,8 @@ sync_fork_master() {
     repo_git reset -q --hard "origin/$BASE_BRANCH"
     repo_git fetch -q upstream "$BASE_BRANCH"
     local before; before=$(repo_git rev-parse HEAD)
-    # After a squash merge of a batch, upstream has all of the fork's changes in one commit; the
-    # merge of the two trees is then upstream's tree, and the fork is reset instead of rebased.
-    local merged; merged=$(repo_git merge-tree --write-tree "upstream/$BASE_BRANCH" HEAD 2>/dev/null) || merged=""
-    if [[ -n "$merged" && "$merged" == "$(repo_git rev-parse "upstream/$BASE_BRANCH^{tree}")" ]]; then
+    # After a squash-merged batch the fork is reset to upstream instead of rebased.
+    if fork_merged_upstream HEAD; then
         [[ "$before" == "$(repo_git rev-parse "upstream/$BASE_BRANCH")" ]] \
             || log "fork $BASE_BRANCH has no change upstream lacks; resetting it to upstream/$BASE_BRANCH"
         repo_git reset -q --hard "upstream/$BASE_BRANCH"

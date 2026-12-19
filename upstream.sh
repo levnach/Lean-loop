@@ -120,6 +120,10 @@ if [[ -n "$CPP_PR" ]]; then
     repo_git merge-base --is-ancestor "$MASTER_SHA" "$HEAD_SHA" \
         || { echo "fork PR #$CPP_PR is not based on the fork's current $BASE_BRANCH" >&2; exit 1; }
 fi
+if [[ -z "$CPP_PR" ]] && fork_merged_upstream "$MASTER_SHA"; then
+    echo "every change on the fork's $BASE_BRANCH is already upstream; nothing to submit" >&2
+    exit 1
+fi
 pending_prs=$(fork_batch_prs "upstream/$BASE_BRANCH..$MASTER_SHA")
 FORK_PRS=()
 if [[ -n "$pending_prs" ]]; then

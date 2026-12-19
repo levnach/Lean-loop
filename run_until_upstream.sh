@@ -48,6 +48,10 @@ check_batch() {
     local range files prs n=0
     repo_git fetch -q origin "$BASE_BRANCH"
     repo_git fetch -q upstream "$BASE_BRANCH"
+    if fork_merged_upstream "origin/$BASE_BRANCH"; then
+        say "batch 0/$UPSTREAM_BATCH_MAX fork PRs (every fork change is upstream)"
+        return 0
+    fi
     range="upstream/$BASE_BRANCH...origin/$BASE_BRANCH"
     files=$(cpp_changed_files "$range")
     [[ -z "$files" ]] || submit "the unsubmitted fork changes include C++ ($(printf '%s' "$files" | tr '\n' ' '))"

@@ -98,7 +98,10 @@ printf 'url=https://example.invalid/pull/1\\n' > "$PWD/state/UPSTREAM_PR"
         ).stdout.strip()
 
     def commit(self, title):
-        self.git("commit", "-q", "--allow-empty", "-m", title)
+        with open(self.root / "repo" / "changes.txt", "a") as changes:
+            changes.write(title + "\n")
+        self.git("add", "changes.txt")
+        self.git("commit", "-q", "-m", title)
 
     def run_runner(self, limit):
         return subprocess.run(
@@ -192,6 +195,19 @@ fi
         self.assertIn("verification on ripper failed: Release build", result.stderr)
         self.assertFalse((batch / "ripper.pending").exists())
         self.assertFalse((self.root / "state/UPSTREAM_PR").exists())
+
+    def test_squash_merged_batch_is_not_submitted_again(self):
+        for n in range(1, 6):
+            self.commit(f"fork change (#{n})")
+        self.git("push", "-q", "origin", "master")
+        self.git("checkout", "-q", "-b", "squash", "upstream/master")
+        self.git("checkout", "-q", "master", "--", "changes.txt")
+        self.git("commit", "-q", "-m", "batch (#100)")
+        self.git("push", "-q", "upstream", "squash:master")
+        self.git("checkout", "-q", "master")
+        result = self.run_runner(0)
+        self.assertIn("batch 0/5 fork PRs (every fork change is upstream)", result.stderr + result.stdout)
+        self.assertFalse((self.root / "submitted").exists())
 
 
 class SyncForkMaster(unittest.TestCase):
