@@ -328,7 +328,14 @@ sync_fork_master() {
     repo_git reset -q --hard "origin/$BASE_BRANCH"
     repo_git fetch -q upstream "$BASE_BRANCH"
     local before; before=$(repo_git rev-parse HEAD)
-    if ! repo_git rebase "upstream/$BASE_BRANCH" > "$ITER_DIR/rebase.log" 2>&1; then
+    # After a squash merge of a batch, upstream has all of the fork's changes in one commit; the
+    # merge of the two trees is then upstream's tree, and the fork is reset instead of rebased.
+    local merged; merged=$(repo_git merge-tree --write-tree "upstream/$BASE_BRANCH" HEAD 2>/dev/null) || merged=""
+    if [[ -n "$merged" && "$merged" == "$(repo_git rev-parse "upstream/$BASE_BRANCH^{tree}")" ]]; then
+        [[ "$before" == "$(repo_git rev-parse "upstream/$BASE_BRANCH")" ]] \
+            || log "fork $BASE_BRANCH has no change upstream lacks; resetting it to upstream/$BASE_BRANCH"
+        repo_git reset -q --hard "upstream/$BASE_BRANCH"
+    elif ! repo_git rebase "upstream/$BASE_BRANCH" > "$ITER_DIR/rebase.log" 2>&1; then
         log "rebase onto upstream/$BASE_BRANCH has conflicts; running the rebaser agent"
         run_agent rebaser || true
         if [[ -d "$REPO_DIR/.git/rebase-merge" || -d "$REPO_DIR/.git/rebase-apply" ]]; then

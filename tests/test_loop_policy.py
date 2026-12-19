@@ -192,3 +192,61 @@ fi
         self.assertIn("verification on ripper failed: Release build", result.stderr)
         self.assertFalse((batch / "ripper.pending").exists())
         self.assertFalse((self.root / "state/UPSTREAM_PR").exists())
+
+
+class SyncForkMaster(unittest.TestCase):
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", "-C", str(cwd or self.clone), *args], text=True,
+                              capture_output=True, check=True).stdout.strip()
+
+    def commit(self, repo, path, text, title):
+        (Path(repo) / path).write_text(text)
+        self.git("add", "-A", cwd=repo)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", title, cwd=repo)
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        for name in ("upstream", "origin"):
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(self.root / name)], check=True)
+        self.clone = self.root / "repo"
+        subprocess.run(["git", "init", "-q", "-b", "master", str(self.clone)], check=True)
+        self.commit(self.clone, "a.txt", "a\n", "base")
+        for name in ("upstream", "origin"):
+            self.git("remote", "add", name, str(self.root / name))
+            self.git("push", "-q", name, "master")
+        self.commit(self.clone, "b.txt", "b\n", "fork PR (#1)")
+        self.commit(self.clone, "c.txt", "c\n", "fork PR (#2)")
+        self.git("push", "-q", "origin", "master")
+        up = self.root / "up"
+        subprocess.run(["git", "clone", "-q", str(self.root / "upstream"), str(up)], check=True)
+        (up / "b.txt").write_text("b\n")
+        self.commit(up, "c.txt", "c\n", "batch (#100)")
+        self.commit(up, "d.txt", "d\n", "upstream fix")
+        self.git("push", "-q", "origin", "master", cwd=up)
+        (self.root / "logs").mkdir()
+        (self.root / "iter").mkdir()
+
+    def sync(self):
+        return subprocess.run(
+            ["bash", "-c", 'source lib.sh; LOOP_DIR=$1; REPO_DIR=$2; ITER_DIR=$3; BASE_BRANCH=master; '
+             'run_agent() { echo "AGENT $1"; }; sync_fork_master',
+             "bash", str(self.root), str(self.clone), str(self.root / "iter")],
+            cwd=ROOT, text=True, capture_output=True)
+
+    def test_squash_merged_batch_resets_to_upstream_without_an_agent(self):
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("AGENT", result.stdout)
+        self.assertIn("resetting it to upstream/master", result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "upstream/master"))
+        self.assertEqual(self.git("rev-parse", "origin/master"), self.git("rev-parse", "upstream/master"))
+
+    def test_fork_with_its_own_change_is_still_rebased(self):
+        self.commit(self.clone, "e.txt", "e\n", "fork PR (#3)")
+        self.git("push", "-q", "origin", "master")
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("resetting", result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD~1"), self.git("rev-parse", "upstream/master"))
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "fork PR (#3)")
