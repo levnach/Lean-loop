@@ -7,13 +7,15 @@
 #   3. Verification (tools/verify_batch.sh), on this machine or on ripper (VERIFY_ON in config.env),
 #      of upstream master merged with the branch:
 #      build, C++ unit tests, Python and z3test proof tests, Lean matrices, the Lean reconstruction
-#      suite and its slow tier, the SMT2 regressions. Failed tests are rerun alone once; failures
+#      suite (on LEAN_VERIFY_WORKERS processes on ripper) and, unless VERIFY_SLOW_TIER=auto finds
+#      it redundant, its slow tier, the SMT2 regressions. Failed tests are rerun alone once; failures
 #      known from upstream (tools/verify_summary.py KNOWN_FAILURES) are accepted.
 #   4. The upstream_writer agent writes the title and description; the driver inserts the
 #      verification table.
 #   5. The pull request is opened on upstream from the fork's branch. state/UPSTREAM_PR records it;
 #      run_until_upstream.sh refuses to start while it is open.
-# Any failure stops before the pull request is opened (exit 1). Never checks out anything in repo/.
+# Failures stop before the PR is opened; exit 75 means the runner can retry a remote interruption.
+# Never checks out anything in repo/.
 #
 # usage: upstream.sh [--cpp-pr N] [--reason TEXT] [--dry-run]
 #   --dry-run: verify and write the description, but neither push the branch nor open the PR
@@ -42,6 +44,7 @@ while (( $# )); do
 done
 
 rssh() { ssh -o ConnectTimeout=40 -o BatchMode=yes -o ServerAliveInterval=30 "$RIPPER_HOST" "$@"; }
+rscp() { scp -q -o BatchMode=yes -o ConnectTimeout=40 -o ServerAliveInterval=30 "$@"; }
 
 # ripper_up: reachable over ssh, waking it (RIPPER_WAKE) at most twice.
 ripper_up() {
@@ -63,21 +66,30 @@ ripper_up() {
 # checking shell's own command line) is gone without it, or after MAX_MIN minutes. Tolerates ssh outages
 # (the Mac's network changes; ripper's Tailscale path falls back to a relay) of up to an hour.
 remote_wait() {
-    local file="$1" marker="$2" pattern="$3" max="$4" start=$SECONDS down=0 out
+    local file="$1" marker="$2" pattern="$3" max="$4" start=$SECONDS down=0 out seen_running=0
     while :; do
-        sleep 120
         if out=$(rssh "if grep -q '$marker' $file 2>/dev/null; then echo done; elif pgrep -f '$pattern' >/dev/null; then echo running; else echo gone; fi" 2>/dev/null); then
             down=0
             case "$out" in
                 done) return 0 ;;
-                gone) log "the ripper job ($pattern) ended without '$marker' in $file"; return 1 ;;
+                running) seen_running=1 ;;
+                gone)
+                    if (( seen_running || SECONDS - start >= 120 )); then
+                        log "the ripper job ($pattern) ended without '$marker' in $file"
+                        return 1
+                    fi ;;
             esac
         else
             down=$((down + 1))
             (( down % 5 == 1 )) && log "ssh to ripper failed ($down in a row); retrying"
-            (( down < 30 )) || { log "ripper unreachable for an hour"; return 1; }
+            (( down < 30 )) || { log "ripper unreachable after 30 polls"; return 75; }
         fi
-        (( SECONDS - start < max * 60 )) || { log "ripper job did not finish within $max minutes"; return 1; }
+        if (( SECONDS - start >= max * 60 )); then
+            (( down == 0 )) || return 75
+            log "ripper job did not finish within $max minutes"
+            return 1
+        fi
+        sleep 120
     done
 }
 
@@ -87,6 +99,11 @@ fail() {
     (( DRY_RUN )) || printf '| upstream | %s | batch %s not opened | %s | %s | |\n' \
         "$(date '+%Y-%m-%d %H:%M')" "$BRANCH" "${HEAD_SHA:0:9}" "$*" >> "$STATE_DIR/HISTORY.md"
     exit 1
+}
+
+retry_remote() {
+    log "UPSTREAM VERIFICATION INTERRUPTED: $*"
+    exit 75
 }
 
 trap 'publish_dashboard $$' EXIT
@@ -103,23 +120,65 @@ if [[ -n "$CPP_PR" ]]; then
     repo_git merge-base --is-ancestor "$MASTER_SHA" "$HEAD_SHA" \
         || { echo "fork PR #$CPP_PR is not based on the fork's current $BASE_BRANCH" >&2; exit 1; }
 fi
-mapfile -t FORK_PRS < <(repo_git log --reverse --format=%s "upstream/$BASE_BRANCH..$MASTER_SHA" | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')
-(( ${#FORK_PRS[@]} )) || [[ -n "$CPP_PR" ]] || { echo "nothing to submit: the fork's $BASE_BRANCH has no loop commits over upstream" >&2; exit 1; }
+pending_prs=$(fork_batch_prs "upstream/$BASE_BRANCH..$MASTER_SHA")
+FORK_PRS=()
+if [[ -n "$pending_prs" ]]; then
+    mapfile -t FORK_PRS <<< "$pending_prs"
+fi
+if (( ! ${#FORK_PRS[@]} )) && [[ -z "$CPP_PR" ]]; then
+    cpp_files=$(cpp_changed_files "upstream/$BASE_BRANCH...$MASTER_SHA")
+    [[ -n "$cpp_files" ]] \
+        || { echo "nothing to submit: the fork's $BASE_BRANCH has no pending PRs or C++ changes" >&2; exit 1; }
+fi
 [[ -z "$CPP_PR" ]] || FORK_PRS+=("$CPP_PR")
 BRANCH="lean-certificates-$(date +%Y%m%d)"
-n=2; while repo_git ls-remote --exit-code -q origin "refs/heads/$BRANCH" >/dev/null 2>&1; do BRANCH="lean-certificates-$(date +%Y%m%d)-$n"; n=$((n + 1)); done
+UPSTREAM_SHA=$(repo_git rev-parse "upstream/$BASE_BRANCH")
+RESUME_REMOTE=0
+if [[ "$VERIFY_ON" == ripper ]] && (( ! DRY_RUN )); then
+    for marker in "$STATE_DIR"/upstream/*/ripper.pending; do
+        [[ -f "$marker" ]] || continue
+        candidate=$(basename "$(dirname "$marker")")
+        [[ "$candidate" =~ ^lean-certificates-[0-9]{8}(-[0-9]+)?$ ]] || continue
+        if [[ $(cat "$marker") == "$RIPPER_HOST $HEAD_SHA $UPSTREAM_SHA" ]]; then
+            BRANCH=$candidate
+            RESUME_REMOTE=1
+            break
+        fi
+    done
+fi
+if (( ! RESUME_REMOTE )); then
+    n=2
+    while repo_git ls-remote --exit-code -q origin "refs/heads/$BRANCH" >/dev/null 2>&1; do
+        BRANCH="lean-certificates-$(date +%Y%m%d)-$n"; n=$((n + 1))
+    done
+fi
 BDIR="$STATE_DIR/upstream/$BRANCH"; mkdir -p "$BDIR"
 ITER_DIR="$BDIR" ITER_LOG="$BDIR/upstream.log"
 log "=== upstream batch $BRANCH: fork PRs ${FORK_PRS[*]} (head ${HEAD_SHA:0:9}${CPP_PR:+, C++ fork PR #$CPP_PR})$( (( DRY_RUN )) && echo ', dry run') ==="
 
 # --- 2. Merge preview --------------------------------------------------------------------------
-UPSTREAM_SHA=$(repo_git rev-parse "upstream/$BASE_BRANCH")
 BASE_SHA=$(repo_git merge-base "$UPSTREAM_SHA" "$HEAD_SHA")
 repo_git merge-tree --write-tree "$UPSTREAM_SHA" "$HEAD_SHA" > "$BDIR/merge-tree.txt" 2>&1 \
     || fail "the batch does not merge cleanly with upstream $BASE_BRANCH ${UPSTREAM_SHA:0:9} (see $BDIR/merge-tree.txt)"
 BATCH_FILES=$(repo_git diff --name-only "$BASE_SHA" "$HEAD_SHA")
 OVERLAP=$(comm -12 <(sort <<< "$BATCH_FILES") <(repo_git diff --name-only "$BASE_SHA" "$UPSTREAM_SHA" | sort) || true)
 log "merge preview with upstream ${UPSTREAM_SHA:0:9} is conflict-free; $(wc -l <<< "$BATCH_FILES" | tr -d ' ') files in the batch, $(grep -c . <<< "$OVERLAP" || true) also changed upstream since the base"
+# The slow tier already passed on the local gate of every merged fork PR, against the base. It is
+# rerun here only if the batch has C++ (a C++ fork PR is not gated locally), upstream changed code
+# since the base (src/, lean/, scripts/, CMake; it can change Z3's proofs), or a file changed on
+# both sides; VERIFY_SLOW_TIER=always forces it.
+SLOW_TIER=skip SLOW_REASON=""
+if [[ "${VERIFY_SLOW_TIER:-auto}" == always ]]; then
+    SLOW_REASON="VERIFY_SLOW_TIER=always"
+elif files=$(cpp_changed_files "$BASE_SHA..$HEAD_SHA") && [[ -n "$files" ]]; then
+    SLOW_REASON="the batch changes C++"
+elif files=$(repo_git diff --name-only "$BASE_SHA" "$UPSTREAM_SHA" -- src lean scripts cmake CMakeLists.txt) && [[ -n "$files" ]]; then
+    SLOW_REASON="upstream changed $(grep -c . <<< "$files") code file(s) since the base"
+elif [[ -n "$OVERLAP" ]]; then
+    SLOW_REASON="files changed on both sides"
+fi
+[[ -z "$SLOW_REASON" ]] || SLOW_TIER=run
+log "slow tier: $SLOW_TIER${SLOW_REASON:+ ($SLOW_REASON)}"
 
 # --- 3. Verification --------------------------------------------------------------------------
 PUSH_BRANCH=$BRANCH
@@ -163,7 +222,8 @@ local)
     read -r _ PREVIEW_SHA VERIFY_UPSTREAM_SHA Z3TEST_SHA < <(grep '^PREVIEW ' "$BDIR/verify-setup.log") \
         || fail "the setup did not report the merge preview (see $BDIR/verify-setup.log)"
     log "verifying merge ${PREVIEW_SHA:0:9} (upstream ${VERIFY_UPSTREAM_SHA:0:9} + batch) $WHERE; log $LDIR/out/verify.log"
-    timeout -k 60 "$((VERIFY_TIMEOUT_MIN * 60))" bash "$LOOP_DIR/tools/verify_batch.sh" "$LDIR" > "$LDIR/console.out" 2>&1 < /dev/null || true
+    # One Lean worker on this machine: at most one Lean-using command at a time here (2026-10-27).
+    timeout -k 60 "$((VERIFY_TIMEOUT_MIN * 60))" bash "$LOOP_DIR/tools/verify_batch.sh" "$LDIR" 1 "$SLOW_TIER" > "$LDIR/console.out" 2>&1 < /dev/null || true
     grep -q '^===== .* DONE$' "$LDIR/out/verify.log" 2>/dev/null \
         || fail "the verification did not finish within $VERIFY_TIMEOUT_MIN minutes (see $LDIR/out/verify.log)"
     cp "$LDIR/out/verify.log" "$BDIR/"
@@ -180,33 +240,70 @@ local)
     ;;
 ripper)
     WHERE="on ripper"
-    ripper_up || fail "ripper is not reachable over ssh ($RIPPER_HOST), even after two wake attempts"
+    [[ "$LEAN_VERIFY_WORKERS" =~ ^[1-8]$ ]] || fail "LEAN_VERIFY_WORKERS must be 1 to 8, not '$LEAN_VERIFY_WORKERS'"
+    ripper_up || retry_remote "ripper is not reachable over ssh ($RIPPER_HOST), even after two wake attempts"
     RDIR="dev/$BATCH_NAME"
-    log "preparing the merge preview $WHERE in ~/$RDIR"
-    rssh bash -s -- "$RDIR" "$PUSH_BRANCH" "https://github.com/$FORK.git" "https://github.com/$UPSTREAM.git" "$HEAD_SHA" "$BASE_BRANCH" \
-        < "$LOOP_DIR/tools/batch_preview.sh" > "$BDIR/verify-setup.log" 2>&1 \
-        || fail "could not prepare the merge preview on ripper (see $BDIR/verify-setup.log)"
+    if (( ! RESUME_REMOTE )); then
+        if active=$(rssh "if pgrep -f '[v]erify.sh .*/lean-batch-|[r]erun.sh .*/lean-batch-' >/dev/null; then echo busy; fi"); then
+            [[ "$active" != busy ]] || retry_remote "a previous batch is still using ripper; not starting a second job"
+        else
+            retry_remote "could not check ripper for a previous verification job"
+        fi
+        log "preparing the merge preview $WHERE in ~/$RDIR"
+        rssh bash -s -- "$RDIR" "$PUSH_BRANCH" "https://github.com/$FORK.git" "https://github.com/$UPSTREAM.git" "$HEAD_SHA" "$BASE_BRANCH" \
+            < "$LOOP_DIR/tools/batch_preview.sh" > "$BDIR/verify-setup.log" 2>&1 \
+            || { [[ $? != 255 ]] || retry_remote "lost SSH while preparing the merge preview on ripper"
+                 fail "could not prepare the merge preview on ripper (see $BDIR/verify-setup.log)"; }
+    fi
     read -r _ PREVIEW_SHA VERIFY_UPSTREAM_SHA Z3TEST_SHA < <(grep '^PREVIEW ' "$BDIR/verify-setup.log") \
         || fail "the ripper setup did not report the merge preview (see $BDIR/verify-setup.log)"
-    scp -q -o ConnectTimeout=40 "$LOOP_DIR/tools/verify_batch.sh" "$RIPPER_HOST:$RDIR/verify.sh" || fail "could not copy the verify script to ripper"
-    rssh "cd ~/$RDIR || exit 1; setsid nohup bash verify.sh \$HOME/$RDIR > console.out 2>&1 < /dev/null & echo started" > /dev/null \
-        || fail "could not start the verification on ripper"
+    [[ "$VERIFY_UPSTREAM_SHA" == "$UPSTREAM_SHA" && "$PREVIEW_SHA" =~ ^[0-9a-f]{40}$ ]] \
+        || retry_remote "ripper did not prepare the expected upstream revision"
+    if (( ! RESUME_REMOTE )); then
+        rscp "$LOOP_DIR/tools/verify_batch.sh" "$RIPPER_HOST:$RDIR/verify.sh" || retry_remote "could not copy the verify script to ripper"
+        rssh "cd ~/$RDIR || exit 1; setsid nohup bash verify.sh \$HOME/$RDIR $LEAN_VERIFY_WORKERS $SLOW_TIER > console.out 2>&1 < /dev/null & echo started" > /dev/null \
+            || retry_remote "could not start the verification on ripper"
+        if (( ! DRY_RUN )); then
+            printf '%s %s %s\n' "$RIPPER_HOST" "$HEAD_SHA" "$UPSTREAM_SHA" > "$BDIR/ripper.pending"
+        fi
+    else
+        log "resuming verification of $PREVIEW_SHA on ripper"
+    fi
     log "verifying merge ${PREVIEW_SHA:0:9} (upstream ${VERIFY_UPSTREAM_SHA:0:9} + batch) $WHERE; log ~/$RDIR/out/verify.log"
-    remote_wait "~/$RDIR/out/verify.log" '^===== .* DONE$' "[v]erify.sh .*$RDIR" "$VERIFY_TIMEOUT_MIN" \
-        || fail "the verification on ripper did not finish (see ~/$RDIR on ripper)"
-    scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/verify.log" "$BDIR/" || fail "could not copy the verification log from ripper"
+    if remote_wait "~/$RDIR/out/verify.log" '^===== .* DONE$' "[v]erify.sh .*$RDIR" "$VERIFY_TIMEOUT_MIN"; then
+        :
+    elif [[ $? == 75 ]]; then
+        retry_remote "verification may still be running; see ~/$RDIR on ripper"
+    else
+        rm -f "$BDIR/ripper.pending"
+        fail "the verification on ripper did not finish (see ~/$RDIR on ripper)"
+    fi
+    rscp "$RIPPER_HOST:$RDIR/out/verify.log" "$BDIR/" || retry_remote "could not copy the verification log from ripper"
+    grep -Eq "^===== \\[[0-9:]+\\] HEAD $PREVIEW_SHA$" "$BDIR/verify.log" \
+        || fail "the ripper verification log does not match the merge preview"
     # The matrix results exist only if the run got as far as the matrix steps.
-    scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/matrix.jsonl" "$BDIR/" 2>/dev/null || : > "$BDIR/matrix.jsonl"
+    rscp "$RIPPER_HOST:$RDIR/out/matrix.jsonl" "$BDIR/" 2>/dev/null || : > "$BDIR/matrix.jsonl"
     VERDICT=$(summary) || fail "could not summarize the verification log"
     if [[ "$VERDICT" == rerun ]]; then
         rerun_script
-        scp -q -o ConnectTimeout=40 "$BDIR/rerun.txt" "$BDIR/rerun.sh" "$RIPPER_HOST:$RDIR/" || fail "could not copy the rerun list to ripper"
-        rssh "cd ~/$RDIR || exit 1; setsid nohup bash rerun.sh \$HOME/$RDIR > /dev/null 2>&1 < /dev/null & echo started" > /dev/null \
-            || fail "could not start the reruns on ripper"
-        remote_wait "~/$RDIR/out/rerun.log" '^RERUNS DONE$' "[r]erun.sh .*$RDIR" 120 || fail "the reruns on ripper did not finish"
-        scp -q -o ConnectTimeout=40 "$RIPPER_HOST:$RDIR/out/rerun.log" "$RIPPER_HOST:$RDIR/out/rerun.out" "$BDIR/" || fail "could not copy the rerun results"
+        if [[ ! -f "$BDIR/rerun.pending" ]]; then
+            rscp "$BDIR/rerun.txt" "$BDIR/rerun.sh" "$RIPPER_HOST:$RDIR/" || retry_remote "could not copy the rerun list to ripper"
+            rssh "cd ~/$RDIR || exit 1; setsid nohup bash rerun.sh \$HOME/$RDIR > /dev/null 2>&1 < /dev/null & echo started" > /dev/null \
+                || retry_remote "could not start the reruns on ripper"
+            touch "$BDIR/rerun.pending"
+        fi
+        if remote_wait "~/$RDIR/out/rerun.log" '^RERUNS DONE$' "[r]erun.sh .*$RDIR" 120; then
+            :
+        elif [[ $? == 75 ]]; then
+            retry_remote "test reruns may still be running on ripper"
+        else
+            rm -f "$BDIR/ripper.pending" "$BDIR/rerun.pending"
+            fail "the reruns on ripper did not finish"
+        fi
+        rscp "$RIPPER_HOST:$RDIR/out/rerun.log" "$RIPPER_HOST:$RDIR/out/rerun.out" "$BDIR/" || fail "could not copy the rerun results"
         VERDICT=$(summary --rerun "$BDIR/rerun.log") || fail "could not summarize the reruns"
     fi
+    rm -f "$BDIR/ripper.pending" "$BDIR/rerun.pending"
     ;;
 *) fail "VERIFY_ON must be local or ripper, not '$VERIFY_ON'" ;;
 esac
@@ -228,7 +325,10 @@ else
 fi
 STYLE_EXAMPLE=$(ls -t "$STATE_DIR"/upstream/*-body.md "$STATE_DIR"/upstream/*/UPSTREAM_BODY.md 2>/dev/null | head -n 1 || true)
 BATCH_BRANCH=$BRANCH BATCH_HEAD=$HEAD_SHA
-BATCH_FORK_PRS=$(printf '#%s ' "${FORK_PRS[@]}" | sed 's/ $//')
+BATCH_FORK_PRS=none
+if (( ${#FORK_PRS[@]} )); then
+    BATCH_FORK_PRS=$(printf '#%s ' "${FORK_PRS[@]}" | sed 's/ $//')
+fi
 BATCH_CPP_PR=${CPP_PR:+#$CPP_PR}; BATCH_CPP_PR=${BATCH_CPP_PR:-none}
 BATCH_REASON=${REASON:-"the loop was asked to submit the batch"}
 MERGE_NOTE="the branch is upstream \`${BASE_SHA:0:9}\` plus the batch; it was verified merged with upstream \`$BASE_BRANCH\` \`${VERIFY_UPSTREAM_SHA:0:9}\` (merge \`${PREVIEW_SHA:0:9}\`), and the merge is conflict-free; $overlap_note."

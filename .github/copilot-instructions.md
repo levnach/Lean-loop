@@ -69,7 +69,8 @@ first on `PATH` (see `tests/test_make_dashboard.py`, `tests/test_reports.py`).
 - **Error handling in `run_iteration`.** It is called with `||`, so `set -e` is off inside it:
   every remote or fallible step checks its own result and ends with `fail_iteration "..."; return 1`.
 - **Resource limits are hard rules.** No test may run longer than `MAX_TEST_MIN` (10) minutes;
-  at most one Lean-using command at a time; processes started under a deadline must run in their
+  at most one Lean-using command at a time on this machine (batch verification on `ripper` runs the
+  reconstruction modules on `LEAN_VERIFY_WORKERS` processes since 2026-12-18); processes started under a deadline must run in their
   own session and be killed as a group. `tools/watchdog.py` enforces the memory and time limits
   in `config.env`. Do not raise limits to make something pass.
 - **`config.env` comments record dated user decisions** (for example `REPORTER_ENABLED=0` since

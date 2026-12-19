@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lean certificate improvement loop.
 #
-# Each iteration: rebase the fork's master onto upstream master -> build -> test generator agent
+# Each iteration: rebase the fork's master onto upstream master -> rank Arena gaps -> build -> test generator agent
 # (commits failing tests that pin one gap; the driver checks they fail on the base build)
 # -> implementer agent -> reviewer agent -> integrator agent (the driver checks the pinned tests pass)
 # -> draft PR -> HTML report alongside the local gate (tests on this machine) -> ready PR
@@ -82,12 +82,21 @@ run_iteration() {
         [[ -z "$(repo_git status --porcelain)" ]] || die "cannot resume iteration $ITER: $REPO_DIR has uncommitted changes"
         log "resuming iteration $ITER at the push step: $(repo_git rev-list --count "$BASE_BRANCH..HEAD") commit(s) on $BRANCH"
     else
+    PR_FOCUS=$(next_pr_focus) \
+        || { fail_iteration "could not determine PR focus from HISTORY.md"; return 1; }
+    export PR_FOCUS
+    log "PR focus: $PR_FOCUS"
     sync_fork_master
+    BASE_SHA=$(repo_git rev-parse "$BASE_BRANCH") \
+        || { fail_iteration "could not resolve the synced fork base"; return 1; }
+    if ! repo_git show "$BASE_SHA:lean/arena/results.json" | \
+        python3 "$LOOP_DIR/tools/arena_priorities.py" > "$ITER_DIR/RULE_PRIORITIES.md" 2>> "$ITER_LOG"; then
+        fail_iteration "could not analyze Lean Arena results at $BASE_SHA (see $ITER_LOG)"; return 1
+    fi
     git -C "$Z3TEST_DIR" pull -q --ff-only || log "warning: z3test update failed"
     (( SKIP_BUILD )) || build_z3
 
     repo_git checkout -q -B "$BRANCH" "$BASE_BRANCH"
-    BASE_SHA=$(repo_git rev-parse HEAD)
     PREVIOUS_SUMMARIES=$(ls "$STATE_DIR"/iter-*/CHANGE_SUMMARY.md 2>/dev/null | grep -v "/$ITER_ID/" | tr '\n' ' ' || true)
     PREVIOUS_SUMMARIES=${PREVIOUS_SUMMARIES:-"(none; this is the first iteration)"}
     # An interrupted attempt (for example after a reboot) can leave a hand-written
@@ -174,8 +183,12 @@ run_iteration() {
     [[ "$(repo_git rev-parse HEAD)" == "$(repo_git ls-remote origin "refs/heads/$BRANCH" | cut -f1)" ]] \
         || { fail_iteration "could not push $BRANCH to the fork"; return 1; }
     open_draft_pr || { fail_iteration "could not open a draft PR for $BRANCH"; return 1; }
-    if (( STOP_ON_CPP )) && repo_git diff --name-only "$(repo_git merge-base "origin/$BASE_BRANCH" HEAD)" HEAD \
-        | grep -Eq '\.(cpp|cc|cxx|h|hpp|c)$'; then
+    local cpp_files=""
+    if (( STOP_ON_CPP )); then
+        cpp_files=$(cpp_changed_files "origin/$BASE_BRANCH...HEAD") \
+            || { fail_iteration "could not check fork PR for C++ changes"; return 1; }
+    fi
+    if [[ -n "$cpp_files" ]]; then
         finish_pr_with_report || { fail_iteration "could not publish PR and HTML report for $BRANCH; any draft is left for retry with --resume"; return 1; }
         repo_git rev-parse HEAD > "$STATE_DIR/CPP_STOP_SHA"
         printf '| %s | %s | [#%s](%s) %s | not merged | stopped at C++ PR | %s |\n' \

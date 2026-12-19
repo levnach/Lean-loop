@@ -3,12 +3,26 @@
 An unattended loop that improves Z3's native proof certificates and their Lean
 verification in the fork `levnach/z3`, one pull request per iteration.
 
+Every third completed loop PR targets efficiency and scale. `next_pr_focus`
+counts distinct fork PRs in `state/HISTORY.md`, including ready C++ stops,
+not failures, retries or upstream batches. On `scale` rounds the generator
+finds a slow `z3test/regressions/smtlib-sample` benchmark, measures the
+bottleneck and pins a deterministic cost bound on a reduced example.
+The implementer repeats the measurement under the same limits, updates
+`state/SCALE.md` and reports before/after results for the PR. The other
+two rounds prioritize inference-rule coverage in `z3check`.
+
 ## One iteration
 
 1. **Rebase.** The fork's `master` is reset to the fork, rebased onto
    `Z3Prover/z3` `master`, and force-pushed (so the fork is always upstream
    plus the loop's merged PRs). Conflicts go to the `rebaser` agent.
-2. **Build.** Incremental Release build of z3 with Python bindings in
+2. **Prioritize and build.** Rank the synced fork's recorded
+   `lean/arena/results.json` into `state/iter-NNN/RULE_PRIORITIES.md`.
+   Soundness defects come first, then observed gaps in the compiled Lean
+   checker `z3check`, then checker rules without a case, then scripts gaps.
+   The test generator reproduces the selected gap on the base build before
+   pinning it. Incremental Release build of z3 with Python bindings in
    `repo/build`, plus the Lean project (`scripts/check_lean.sh`); z3test is
    updated.
 3. **Test generator agent** picks one gap (guided by `doc/lean-proof-plan.md`,
@@ -102,7 +116,10 @@ the 10 to 25 minutes GitHub Pages takes to publish.
 work to `Z3Prover/z3` as one pull request (`upstream.sh`) when an iteration
 stops at a ready C++ PR (left unmerged on the fork; the batch is the fork's
 `master` plus that PR's commits), or when the fork's `master` carries
-`UPSTREAM_BATCH_MAX` (15) loop commits that are not upstream yet.
+`UPSTREAM_BATCH_MAX` (5) distinct fork PRs not yet upstream. The count uses
+the PR numbers on first-parent squash commits, not the total number of
+commits. A ready C++ PR or a C++ change already in the pending fork batch
+triggers submission immediately, even below five.
 
 1. **Batch branch** `lean-certificates-YYYYMMDD` on the fork, checked to
    merge with upstream `master` without conflicts.
@@ -114,10 +131,20 @@ stops at a ready C++ PR (left unmerged on the fork; the batch is the fork's
    watchdog up; for when ripper is unreachable). It runs a Release build, `test-z3`, the certificate and
    z3test proof tests, `scripts/tests`, the Lean matrices, the Lean
    reconstruction suite and its slow tier (found by parsing the tests), and
-   the SMT2 regressions, one Lean-using command at a time. With `ripper`,
+   the SMT2 regressions. On ripper the reconstruction modules run on
+   `LEAN_VERIFY_WORKERS` (3) processes, balanced by the previous run's test
+   times; every other Lean-using command runs one at a time. The slow tier
+   is skipped (`VERIFY_SLOW_TIER=auto`) when the batch has no C++, upstream
+   changed no code under `src/`, `lean/`, `scripts/` or CMake since the
+   batch's base, and no file changed on both sides; each merged fork PR
+   already passed it on the local gate. With `ripper`,
    ripper is woken if it does not answer. `tools/verify_summary.py` turns the log into the
    PR's table: a test that fails is rerun alone once; failures known from
    upstream are accepted with a note; anything else stops the batch.
+   After a ripper connection interruption, the upstream runner retries up
+   to five times. It reuses the remote job and logs only when the fork
+   batch and upstream revisions still match. A real verification failure
+   still blocks submission.
 3. **Description** by the `upstream_writer` agent, in the style of the
    previous one; the driver inserts the verification table.
 4. **Pull request** from the fork's branch to `Z3Prover/z3`, recorded in
@@ -137,7 +164,7 @@ table, fork PR texts, description, `upstream.log`); runner log
     ./loop.sh --start 5 -n 1  # explicit iteration number
     ./loop.sh --skip-build    # reuse the existing build
     nohup caffeinate -is ./run_until_upstream.sh >> logs/run_until_upstream.console.out 2>&1 &
-                              # iterate; open the upstream PR at C++ or 15 commits
+                              # iterate; open the upstream PR at C++ or 5 fork PRs
     ./upstream.sh --dry-run   # verify and describe the current batch, no PR
     ./run_until_cpp.sh        # (older) stop at a ready C++ PR, open nothing upstream
     tools/publish_dashboard.sh  # refresh the dashboard (--local: only pages/dashboard.html)

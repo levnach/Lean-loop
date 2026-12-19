@@ -84,6 +84,22 @@ class VerifySummaryTest(unittest.TestCase):
         verdict, _, _ = self.run_tool(log(("`test-z3 -a`", "pass", []), done=False))
         self.assertEqual(verdict, "fail")
 
+    def test_completed_log_without_results_fails(self):
+        verdict, _, _ = self.run_tool(log())
+        self.assertEqual(verdict, "fail")
+
+    def test_parallel_workers_are_summed_and_a_skipped_tier_is_reported(self):
+        body = ["LEAN WORKERS | 3", *suite(100, "OK (skipped=2)"),
+                *suite(50, "FAILED (failures=1)", FLAKY), *suite(30, "OK")]
+        text = log(("`test_proof_to_lean*.py`", "FAIL", body, 900)).replace(
+            "===== [10:29:27] DONE", "SKIPPED | Slow tier | nothing changed\n\n===== [10:29:27] DONE")
+        verdict, data, md = self.run_tool(text, reruns={FLAKY: "pass"})
+        self.assertEqual(verdict, "pass")
+        self.assertEqual((data["steps"][0]["ran"], data["steps"][0]["skipped"]), (180, 2))
+        self.assertIn("177 of 178 passed, 2 skipped (900 s); passed on rerun", md)
+        self.assertIn("| Slow tier | Skipped: nothing changed |", md)
+        self.assertIn("3 parallel worker processes", md)
+
 
 if __name__ == "__main__":
     unittest.main()

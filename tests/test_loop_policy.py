@@ -1,0 +1,194 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FocusCadence(unittest.TestCase):
+    def test_every_third_distinct_completed_fork_pr(self):
+        with tempfile.TemporaryDirectory() as state:
+            history = Path(state) / "HISTORY.md"
+            rows = ""
+            for iteration, pr, focus in [
+                ("1", "failed", "coverage"), ("2", "1", "coverage"),
+                ("upstream", "20", "coverage"), ("2", "1", "coverage"),
+                ("3", "4", "scale"), ("4", "failed", "scale"),
+                ("5", "6", "coverage"), ("6", "7", "coverage"), ("7", "8", "scale"),
+            ]:
+                link = "failed" if pr == "failed" else f"[#{pr}](https://github.com/levnach/z3/pull/{pr})"
+                rows += f"| {iteration} | date | {link} | not merged | stopped at C++ PR | |\n"
+                history.write_text(rows)
+                result = subprocess.run(
+                    ["bash", "-c", 'source lib.sh; FORK=levnach/z3; STATE_DIR=$1; next_pr_focus', "bash", state],
+                    cwd=ROOT, text=True, capture_output=True, check=True,
+                )
+                self.assertEqual(result.stdout.strip(), focus)
+
+
+class ArenaPriorities(unittest.TestCase):
+    def test_checker_gaps_precede_scripts_but_not_soundness(self):
+        rows = [
+            {"key": "rewrite", "status": "UNSUPPORTED", "verified": "N/A", "classes": []},
+            {"key": "log rup", "status": "ACCEPT", "verified": "PARTIAL", "classes": [
+                {"kind": "unit", "status": "ACCEPT", "verified": "ACCEPT"},
+                {"kind": "wide", "status": "ACCEPT", "verified": "PARTIAL"},
+            ]},
+            {"key": "log cut", "status": "NO CASE", "verified": "NO CASE", "classes": []},
+            {"key": "symmetry", "status": "UNSOUND", "verified": "N/A", "classes": []},
+        ]
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/arena_priorities.py")],
+            input=json.dumps({"rows": rows}), text=True, capture_output=True, check=True,
+        ).stdout
+        self.assertEqual(
+            [line for line in result.splitlines() if line.startswith("- ")],
+            [
+                "- `symmetry`: scripts UNSOUND",
+                "- `log rup` / `wide`: z3check PARTIAL",
+                "- `log cut`: z3check NO CASE",
+                "- `log cut`: scripts NO CASE",
+                "- `rewrite`: scripts UNSUPPORTED",
+            ],
+        )
+
+
+class UpstreamCadence(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in ("config.env", "lib.sh", "run_until_upstream.sh"):
+            shutil.copyfile(ROOT / name, self.root / name)
+        for name in ("logs", "state", "tools", "repo", "bin"):
+            (self.root / name).mkdir()
+        self.script("bin/ps", "exit 0")
+        self.script("bin/pgrep", "exit 1")
+        self.git("init", "-q", "-b", "master")
+        self.git("config", "user.name", "Loop Test")
+        self.git("config", "user.email", "loop@example.invalid")
+        self.commit("upstream base")
+        for remote in ("upstream", "origin"):
+            url = str(self.root / f"{remote}.git")
+            subprocess.run(["git", "init", "-q", "--bare", url], check=True)
+            self.git("remote", "add", remote, url)
+            self.git("push", "-q", remote, "master")
+        self.script("tools/publish_dashboard.sh", "exit 0")
+        self.script("upstream.sh", """printf '%s\\n' "$@" > "$PWD/submitted"
+printf 'url=https://example.invalid/pull/1\\n' > "$PWD/state/UPSTREAM_PR"
+""")
+        self.script("loop.sh", "echo 'unexpected iteration' >&2; exit 1")
+        self.env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}")
+
+    def script(self, path, body):
+        target = self.root / path
+        target.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body + "\n")
+        target.chmod(0o755)
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-C", str(self.root / "repo"), *args],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def commit(self, title):
+        self.git("commit", "-q", "--allow-empty", "-m", title)
+
+    def run_runner(self, limit):
+        return subprocess.run(
+            ["bash", "run_until_upstream.sh", str(limit)], cwd=self.root, env=self.env,
+            capture_output=True, text=True, timeout=15,
+        )
+
+    def test_waits_for_fifth_distinct_fork_pr(self):
+        for title in ("change (#1)", "manual fix", "change (#2)", "change (#3)",
+                      "amendment (#3)", "change (#4)"):
+            self.commit(title)
+        self.git("push", "-q", "origin", "master")
+        self.script("loop.sh", """git -C repo commit --allow-empty -qm 'change (#5)'
+git -C repo push -q origin master
+""")
+        result = self.run_runner(1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("batch 4/5 fork PRs", result.stderr)
+        self.assertIn("5 pending fork PRs", (self.root / "submitted").read_text())
+
+    def test_already_merged_cpp_submits_early(self):
+        (self.root / "repo" / "new.cxx").write_text("int a;\n")
+        self.git("add", "new.cxx")
+        self.commit("C++ change (#1)")
+        self.git("push", "-q", "origin", "master")
+        result = self.run_runner(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("include C++ (new.cxx)", (self.root / "submitted").read_text())
+
+    def test_ready_cpp_pr_is_forwarded_without_a_fork_merge(self):
+        self.commit("one normal PR (#1)")
+        self.git("push", "-q", "origin", "master")
+        self.script("loop.sh", 'git -C repo rev-parse HEAD > state/CPP_STOP_SHA')
+        self.script("bin/gh", "echo 42")
+        result = self.run_runner(1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--cpp-pr\n42\n", (self.root / "submitted").read_text())
+
+    def test_runner_retries_only_transport_failures(self):
+        for number in range(1, 6):
+            self.commit(f"change (#{number})")
+        self.git("push", "-q", "origin", "master")
+        self.script("bin/sleep", "exit 0")
+        self.script("upstream.sh", """if [[ ! -f interrupted ]]; then
+    touch interrupted
+    exit 75
+fi
+echo retry >> attempts
+exit 1
+""")
+        result = self.run_runner(0)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("retrying submission", result.stderr)
+        self.assertEqual((self.root / "attempts").read_text(), "retry\n")
+
+    def test_remote_resume_reuses_log_and_keeps_test_failures_blocking(self):
+        self.commit("change (#1)")
+        head, base = self.git("rev-parse", "HEAD"), self.git("rev-parse", "HEAD^")
+        self.git("push", "-q", "origin", "master")
+        branch = "lean-certificates-20000101"
+        self.git("push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        batch = self.root / "state/upstream" / branch
+        batch.mkdir(parents=True)
+        (batch / "ripper.pending").write_text(f"ripper-ts {head} {base}\n")
+        (batch / "verify-setup.log").write_text(f"PREVIEW {head} {base} abc1234\n")
+        (self.root / "remote-verify.log").write_text(
+            f"===== [01:00:00] HEAD {head}\n"
+            "===== [01:00:00] Release build with Python bindings\n"
+            "RESULT | Release build with Python bindings | FAIL | 1s\n"
+            "===== [01:00:01] DONE\n"
+        )
+        shutil.copyfile(ROOT / "upstream.sh", self.root / "upstream.sh")
+        for name in ("verify_summary.py", "batch_preview.sh"):
+            shutil.copyfile(ROOT / "tools" / name, self.root / "tools" / name)
+        self.script("bin/ssh", """case "$*" in
+    *" true") ;;
+    *"grep -q"*) echo done ;;
+    *) echo 'unexpected remote setup or job launch' >&2; exit 1 ;;
+esac
+""")
+        self.script("bin/scp", """if [[ "$*" == *out/verify.log* ]]; then
+    cp remote-verify.log state/upstream/lean-certificates-20000101/verify.log
+else
+    exit 1
+fi
+""")
+        result = subprocess.run(["bash", "upstream.sh"], cwd=self.root, env=self.env,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"resuming verification of {head}", result.stderr)
+        self.assertIn("verification on ripper failed: Release build", result.stderr)
+        self.assertFalse((batch / "ripper.pending").exists())
+        self.assertFalse((self.root / "state/UPSTREAM_PR").exists())

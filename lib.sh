@@ -24,6 +24,31 @@ ghp() { (cd "$LOOP_DIR" && gh -R "${PR_REPO:-$FORK}" "$@"); }
 
 repo_git() { git -C "$REPO_DIR" "$@"; }
 
+# Count completed fork PRs, including ready C++ stops, across upstream batches.
+next_pr_focus() {
+    awk -F'|' -v prefix="https://github.com/$FORK/pull/" '
+        $2 ~ /^ *[0-9]+ *$/ && index($4, prefix) {
+            number = substr($4, index($4, prefix) + length(prefix))
+            sub(/[^0-9].*/, "", number)
+            if (number != "" && !seen[number]++) count++
+        }
+        END { print ((count + 1) % 3 == 0 ? "scale" : "coverage") }
+    ' "$STATE_DIR/HISTORY.md"
+}
+
+# The loop squash-merges fork PRs with a trailing "(#NUMBER)" in their subject.
+fork_batch_prs() {
+    repo_git log --first-parent --reverse --format=%s "$1" |
+        sed -nE 's/.*\(#([0-9]+)\)$/\1/p' | awk '!seen[$0]++'
+}
+
+cpp_changed_files() {
+    repo_git diff --name-only --no-renames "$1" -- \
+        ':(glob,icase)**/*.c' ':(glob,icase)**/*.cc' ':(glob,icase)**/*.cpp' \
+        ':(glob,icase)**/*.cxx' ':(glob,icase)**/*.h' ':(glob,icase)**/*.hh' \
+        ':(glob,icase)**/*.hpp' ':(glob,icase)**/*.hxx'
+}
+
 # tools_dir: where the Python certificate tools, their tests, and their data live in the clone,
 # relative to it: lean/python since 2026-12-07 (moved out of examples/python), examples/python on
 # older trees. Prompts see it as {{TOOLS_DIR}}.

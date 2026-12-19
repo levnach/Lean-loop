@@ -42,7 +42,7 @@ def step_directory(name):
 
 
 def parse_log(text):
-    steps, current, head, platform, slow = [], None, "", "", []
+    steps, current, head, platform, slow, skipped, workers = [], None, "", "", [], [], 1
     for line in text.splitlines():
         m = STEP_RE.match(line)
         if m:
@@ -62,6 +62,13 @@ def parse_log(text):
         if line.startswith("SLOW TESTS | "):
             slow = line.split("|", 2)[2].split()
             continue
+        if line.startswith("SKIPPED | "):
+            _, name, reason = (part.strip() for part in line.split("|", 2))
+            skipped.append({"name": name, "reason": reason})
+            continue
+        if line.startswith("LEAN WORKERS | "):
+            workers = int(line.split("|")[1])
+            continue
         if current is not None:
             current["lines"].append(line)
     done = any(STEP_RE.match(l) and STEP_RE.match(l).group(1) == "DONE" for l in text.splitlines())
@@ -76,19 +83,20 @@ def parse_log(text):
             elif m := FAILED_TEST_RE.match(line):
                 if m.group(1) not in info["failed_tests"]:
                     info["failed_tests"].append(m.group(1))
-            elif m := RAN_RE.match(line):
-                info["ran"] = int(m.group(1))
+            elif m := RAN_RE.match(line):  # one per worker process: summed
+                info["ran"] = (info["ran"] or 0) + int(m.group(1))
             elif m := OUTCOME_RE.match(line):
                 for part in (m.group(2) or "").split(","):
                     key, _, value = part.strip().partition("=")
                     if key in ("skipped", "failures", "errors") and value.isdigit():
-                        info[key] = int(value)
+                        info[key] += int(value)
             elif line.startswith("Testing "):
                 info["testing_lines"] += 1
             if "WATCHDOG kill" in line:
                 info["watchdog_kills"] += 1
         result.append(info)
-    return {"head": head, "platform": platform, "slow_tests": slow, "done": done, "steps": result}
+    return {"head": head, "platform": platform, "slow_tests": slow, "done": done, "steps": result,
+            "skipped_steps": skipped, "lean_workers": workers}
 
 
 def matrix_counts(path):
@@ -138,7 +146,7 @@ def judge(parsed, reruns, have_reruns):
             step["status"] = "rerun-pass"
         else:
             step["status"] = "fail"
-    if not parsed["done"]:
+    if not parsed["done"] or not parsed["steps"]:
         return "fail", needed
     statuses = {s["status"] for s in parsed["steps"]}
     if "fail" in statuses:
@@ -174,7 +182,12 @@ def markdown(parsed, matrix, reruns):
     rows = ["| Check | Result |", "| --- | --- |"]
     for step in parsed["steps"]:
         rows.append(f"| {step['name']} | {describe(step, matrix)} |")
+    for step in parsed["skipped_steps"]:
+        rows.append(f"| {step['name']} | Skipped: {step['reason']} |")
     notes = []
+    if parsed["lean_workers"] > 1:
+        notes.append(f"The Lean reconstruction modules ran on {parsed['lean_workers']} parallel worker processes; "
+                     "every other Lean-using check ran one at a time.")
     for step in parsed["steps"]:
         for test in step["failed_tests"]:
             if test in KNOWN_FAILURES:
@@ -198,7 +211,8 @@ def main(argv):
     Path(out_md).write_text(markdown(parsed, matrix, reruns))
     Path(out_json).write_text(json.dumps({"verdict": verdict, "rerun": needed, "head": parsed["head"],
                                           "platform": parsed["platform"], "slow_tests": parsed["slow_tests"],
-                                          "steps": parsed["steps"],
+                                          "steps": parsed["steps"], "skipped_steps": parsed["skipped_steps"],
+                                          "lean_workers": parsed["lean_workers"],
                                           "matrix": {k: list(v) for k, v in matrix.items()}}, indent=1))
     print(verdict)
 

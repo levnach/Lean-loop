@@ -19,6 +19,9 @@ class Dashboard(unittest.TestCase):
         gh = fake_bin / "gh"
         gh.write_text("#!/bin/sh\nexit 1\n")
         gh.chmod(0o755)
+        ps = fake_bin / "ps"
+        ps.write_text("#!/bin/sh\nexit 0\n")
+        ps.chmod(0o755)
         env = dict(os.environ, PATH="%s%s%s" % (fake_bin, os.pathsep, os.environ["PATH"]), ARENA_REF=arena_ref)
         out = Path(loop, "dashboard.html")
         subprocess.run([sys.executable, str(TOOL), loop, str(out)], check=True, env=env, timeout=60)

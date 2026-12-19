@@ -3,7 +3,7 @@
 # (upstream.sh) when
 #   - an iteration stops at a ready C++ PR (loop.sh --stop-on-cpp leaves it unmerged on the fork;
 #     the batch is the fork's master plus that PR's commits), or
-#   - the fork's master carries UPSTREAM_BATCH_MAX (config.env) loop commits not yet upstream.
+#   - the fork's master carries UPSTREAM_BATCH_MAX (config.env) fork PRs not yet upstream.
 # Then it stops until that pull request is merged. On the next start it checks the recorded
 # pull request (state/UPSTREAM_PR): still open -> does not start; merged -> closes the fork's C++
 # PR as superseded, records the merge in state/HISTORY.md, and continues; closed unmerged ->
@@ -14,7 +14,10 @@ set -euo pipefail
 LOOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=config.env
 source "$LOOP_DIR/config.env"
+# shellcheck source=lib.sh
+source "$LOOP_DIR/lib.sh"
 MAX="${1:-30}"
+REPO_DIR="$LOOP_DIR/repo"
 STATE_DIR="$LOOP_DIR/state"
 OUT="$LOOP_DIR/logs/run_until_upstream.log"
 # The status page (tools/publish_dashboard.sh) is refreshed when the runner stops; loop.sh and
@@ -22,20 +25,36 @@ OUT="$LOOP_DIR/logs/run_until_upstream.log"
 dashboard() { ( DASHBOARD_IGNORE_PIDS="$$" "$LOOP_DIR/tools/publish_dashboard.sh" >/dev/null 2>&1 & ) || true; }
 trap dashboard EXIT
 say() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$OUT" >&2; }
-rgit() { git -C "$LOOP_DIR/repo" "$@"; }
-batch_size() {
-    rgit fetch -q origin "$BASE_BRANCH" && rgit fetch -q upstream "$BASE_BRANCH"
-    rgit rev-list --count "upstream/$BASE_BRANCH..origin/$BASE_BRANCH"
-}
 submit() {  # reason, upstream.sh arguments...
     local reason="$1"; shift
+    local attempt rc
     say "opening an upstream batch: $reason"
-    if "$LOOP_DIR/upstream.sh" --reason "$reason" "$@" >> "$LOOP_DIR/logs/upstream.out" 2>&1; then
-        say "STOP: upstream PR $(sed -n 's/^url=//p' "$STATE_DIR/UPSTREAM_PR") is open; restart after it is merged"
-        exit 0
-    fi
+    for (( attempt = 1; attempt <= 6; attempt++ )); do
+        if "$LOOP_DIR/upstream.sh" --reason "$reason" "$@" >> "$LOOP_DIR/logs/upstream.out" 2>&1; then
+            say "STOP: upstream PR $(sed -n 's/^url=//p' "$STATE_DIR/UPSTREAM_PR") is open; restart after it is merged"
+            exit 0
+        else
+            rc=$?
+        fi
+        (( rc == 75 && attempt < 6 )) || break
+        say "ripper verification interrupted; retrying submission in 5 minutes ($attempt/5)"
+        sleep 300
+    done
     say "STOP: the upstream batch failed before a PR was opened (see logs/upstream.out and logs/loop.log)"
     exit 1
+}
+
+check_batch() {
+    local range files prs n=0
+    repo_git fetch -q origin "$BASE_BRANCH"
+    repo_git fetch -q upstream "$BASE_BRANCH"
+    range="upstream/$BASE_BRANCH...origin/$BASE_BRANCH"
+    files=$(cpp_changed_files "$range")
+    [[ -z "$files" ]] || submit "the unsubmitted fork changes include C++ ($(printf '%s' "$files" | tr '\n' ' '))"
+    prs=$(fork_batch_prs "upstream/$BASE_BRANCH..origin/$BASE_BRANCH")
+    [[ -z "$prs" ]] || n=$(grep -c . <<< "$prs")
+    say "batch $n/$UPSTREAM_BATCH_MAX fork PRs"
+    (( n < UPSTREAM_BATCH_MAX )) || submit "the fork's master carries $n pending fork PRs (the limit is $UPSTREAM_BATCH_MAX)"
 }
 
 # Only one runner at a time.
@@ -79,34 +98,27 @@ fi
 # A batch that is already full. Right after an upstream merge the count is stale (the fork's
 # master still has the squashed commits until the next iteration's rebase), so skip it then.
 if (( ! JUST_MERGED )); then
-    if [[ -s "$STATE_DIR/CPP_STOP_SHA" ]] && cpp=$(cd "$LOOP_DIR" && gh pr list -R "$FORK" --state open --json number,headRefOid \
-            -q ".[] | select(.headRefOid == \"$(cat "$STATE_DIR/CPP_STOP_SHA")\") | .number") && [[ -n "$cpp" ]]; then
-        submit "the loop stopped at C++ fork PR #$cpp before this runner started" --cpp-pr "$cpp"
+    if [[ -s "$STATE_DIR/CPP_STOP_SHA" ]]; then
+        cpp=$(cd "$LOOP_DIR" && gh pr list -R "$FORK" --state open --limit 100 --json number,headRefOid \
+            -q ".[] | select(.headRefOid == \"$(cat "$STATE_DIR/CPP_STOP_SHA")\") | .number")
+        [[ -z "$cpp" ]] || submit "the loop stopped at C++ fork PR #$cpp before this runner started" --cpp-pr "$cpp"
     fi
-    n=$(batch_size)
-    (( n < UPSTREAM_BATCH_MAX )) || submit "the fork's master carries $n loop commits (the limit is $UPSTREAM_BATCH_MAX)"
+    check_batch
 fi
 
 for (( i = 1; i <= MAX; i++ )); do
-    rgit fetch -q origin "$BASE_BRANCH"
-    before=$(rgit rev-parse "origin/$BASE_BRANCH")
+    before=$(repo_git rev-parse "origin/$BASE_BRANCH")
     say "run $i/$MAX: fork master $before"
     if ! "$LOOP_DIR/loop.sh" -n 1 --stop-on-cpp >> "$LOOP_DIR/logs/run_until_upstream.loop.out" 2>&1; then
         say "STOP: iteration failed (see logs/loop.log)"; exit 1
     fi
-    head=$(rgit rev-parse HEAD)
+    head=$(repo_git rev-parse HEAD)
     if [[ -s "$STATE_DIR/CPP_STOP_SHA" && "$(cat "$STATE_DIR/CPP_STOP_SHA")" == "$head" ]]; then
-        cpp=$(cd "$LOOP_DIR" && gh pr list -R "$FORK" --state open --json number,headRefOid -q ".[] | select(.headRefOid == \"$head\") | .number")
+        cpp=$(cd "$LOOP_DIR" && gh pr list -R "$FORK" --state open --limit 100 --json number,headRefOid -q ".[] | select(.headRefOid == \"$head\") | .number")
         [[ -n "$cpp" ]] || { say "STOP: the loop stopped at a C++ PR, but no open fork PR has head $head"; exit 1; }
         submit "fork PR #$cpp changes C++" --cpp-pr "$cpp"
     fi
-    rgit fetch -q origin "$BASE_BRANCH"
-    after=$(rgit rev-parse "origin/$BASE_BRANCH")
-    files=$(rgit diff-tree --no-commit-id --name-only -r "$after" | grep -E '^src/|\.(cpp|h|hpp|c)$' || true)
-    [[ -z "$files" ]] || submit "the merged fork commit ${after:0:9} changes C++ ($(tr '\n' ' ' <<< "$files"))"
-    n=$(batch_size)
-    say "run $i: merged $after, no C++ change; batch $n/$UPSTREAM_BATCH_MAX"
-    (( n < UPSTREAM_BATCH_MAX )) || submit "the fork's master carries $n loop commits (the limit is $UPSTREAM_BATCH_MAX)"
+    check_batch
 done
 say "STOP: reached the cap of $MAX iterations"
 exit 2
