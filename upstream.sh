@@ -182,6 +182,7 @@ elif [[ -n "$OVERLAP" ]]; then
     SLOW_REASON="files changed on both sides"
 fi
 [[ -z "$SLOW_REASON" ]] || SLOW_TIER=run
+[[ -n "$SLOW_REASON" ]] || SLOW_REASON="no C++ in the batch and no upstream code change since the base; every fork PR passed it on the local gate"
 log "slow tier: $SLOW_TIER${SLOW_REASON:+ ($SLOW_REASON)}"
 
 # --- 3. Verification --------------------------------------------------------------------------

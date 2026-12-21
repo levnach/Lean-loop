@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Rank the gaps measured by the fork's Lean Arena before an iteration."""
+"""Rank the gaps measured by the fork's Lean Arena before an iteration.
+
+Since 2026-12-21 (user decision) the loop targets the verified checker z3check only: the Python
+scripts route is frozen, so its gaps are no longer listed, except soundness defects.
+"""
 
 import json
 import sys
@@ -12,16 +16,21 @@ def priorities(report):
     candidates = []
     for row in rows:
         for case in row["classes"] or [row]:
-            for route, status in (("z3check", case["verified"]), ("scripts", case["status"])):
-                if status in ("ACCEPT", "N/A"):
-                    continue
-                if status == "UNSOUND":
-                    rank = 0
-                elif route == "z3check":
-                    rank = 2 if status in ("NO CASE", "NO FIXTURE") else 1
-                else:
-                    rank = 3
-                candidates.append((rank, row["key"], case.get("kind", ""), route, status))
+            kind = case.get("kind", "")
+            if case["status"] == "UNSOUND":
+                candidates.append((0, row["key"], kind, "scripts", "UNSOUND"))
+            status = case["verified"]
+            if status in ("ACCEPT", "N/A"):
+                continue
+            if status == "UNSOUND":
+                rank = 0
+            elif status in ("NO CASE", "NO FIXTURE"):
+                rank = 3
+            elif case["status"] == "ACCEPT":
+                rank = 1
+            else:
+                rank = 2
+            candidates.append((rank, row["key"], kind, "z3check", status))
     return sorted(candidates)
 
 
@@ -36,9 +45,9 @@ def main():
           "Reproduce the selected gap on this iteration's base before pinning it.")
     tiers = (
         "Soundness defects (either route)",
-        "Observed z3check gaps",
+        "Parity gaps: the scripts route accepts, z3check does not",
+        "Other observed z3check gaps",
         "z3check rules without a case",
-        "Scripts-route gaps",
     )
     for rank, title in enumerate(tiers):
         print(f"\n## {title}\n")

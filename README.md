@@ -19,8 +19,10 @@ two rounds prioritize inference-rule coverage in `z3check`.
    plus the loop's merged PRs). Conflicts go to the `rebaser` agent.
 2. **Prioritize and build.** Rank the synced fork's recorded
    `lean/arena/results.json` into `state/iter-NNN/RULE_PRIORITIES.md`.
-   Soundness defects come first, then observed gaps in the compiled Lean
-   checker `z3check`, then checker rules without a case, then scripts gaps.
+   Since 2026-12-21 only the compiled Lean checker `z3check` is targeted; the
+   Python scripts route is frozen on the way to its removal. Soundness defects
+   come first, then parity gaps (classes the scripts accept and `z3check`
+   does not), other `z3check` gaps, and `z3check` rules without a case.
    The test generator reproduces the selected gap on the base build before
    pinning it. Incremental Release build of z3 with Python bindings in
    `repo/build`, plus the Lean project (`scripts/check_lean.sh`); z3test is

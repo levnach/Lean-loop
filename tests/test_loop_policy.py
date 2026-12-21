@@ -33,14 +33,15 @@ class FocusCadence(unittest.TestCase):
 
 
 class ArenaPriorities(unittest.TestCase):
-    def test_checker_gaps_precede_scripts_but_not_soundness(self):
+    def test_only_z3check_gaps_ranked_parity_first_after_soundness(self):
         rows = [
             {"key": "rewrite", "status": "UNSUPPORTED", "verified": "N/A", "classes": []},
             {"key": "log rup", "status": "ACCEPT", "verified": "PARTIAL", "classes": [
                 {"kind": "unit", "status": "ACCEPT", "verified": "ACCEPT"},
-                {"kind": "wide", "status": "ACCEPT", "verified": "PARTIAL"},
+                {"kind": "wide", "status": "PARTIAL", "verified": "PARTIAL"},
             ]},
             {"key": "log cut", "status": "NO CASE", "verified": "NO CASE", "classes": []},
+            {"key": "log array", "status": "ACCEPT", "verified": "UNSUPPORTED", "classes": []},
             {"key": "symmetry", "status": "UNSOUND", "verified": "N/A", "classes": []},
         ]
         result = subprocess.run(
@@ -51,13 +52,11 @@ class ArenaPriorities(unittest.TestCase):
             [line for line in result.splitlines() if line.startswith("- ")],
             [
                 "- `symmetry`: scripts UNSOUND",
+                "- `log array`: z3check UNSUPPORTED",
                 "- `log rup` / `wide`: z3check PARTIAL",
                 "- `log cut`: z3check NO CASE",
-                "- `log cut`: scripts NO CASE",
-                "- `rewrite`: scripts UNSUPPORTED",
             ],
         )
-
 
 class UpstreamCadence(unittest.TestCase):
     def setUp(self):
