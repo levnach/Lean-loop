@@ -4,8 +4,10 @@
 #   1. Batch branch: the fork's master (upstream + merged loop PRs), plus the commits of a C++ fork
 #      PR that the loop stopped at (--cpp-pr N), pushed to the fork as lean-certificates-YYYYMMDD.
 #   2. Merge preview: the branch must merge with upstream master without conflicts.
-#   3. Verification (tools/verify_batch.sh), on this machine or on ripper (VERIFY_ON in config.env),
-#      of upstream master merged with the branch:
+#   3. Verification of upstream master merged with the branch. With VERIFY_ON=actions (or as
+#      VERIFY_FALLBACK when ripper is unreachable), upstream's own VERIFY_WORKFLOWS run by GitHub
+#      Actions on the fork (tools/actions_verify.py). Otherwise tools/verify_batch.sh runs on this
+#      machine or on ripper (VERIFY_ON in config.env):
 #      build, C++ unit tests, Python and z3test proof tests, Lean matrices, the Lean reconstruction
 #      suite (on LEAN_VERIFY_WORKERS processes on ripper) and, unless VERIFY_SLOW_TIER=auto finds
 #      it redundant, its slow tier, the SMT2 regressions. Failed tests are rerun alone once; failures
@@ -212,7 +214,35 @@ EOF2
     log "rerunning $(jq '.rerun | length' "$BDIR/VERIFY.json") failed test(s) alone: $(jq -r '[.rerun[].test] | join(" ")' "$BDIR/VERIFY.json")"
 }
 BATCH_NAME="lean-batch-${BRANCH#lean-certificates-}"
-case "$VERIFY_ON" in
+VERIFY_MODE=$VERIFY_ON
+if [[ "$VERIFY_MODE" == ripper ]] && (( ! RESUME_REMOTE )) && [[ -n "${VERIFY_FALLBACK:-}" ]] && ! ripper_up; then
+    log "ripper ($RIPPER_HOST) is not reachable; verifying with VERIFY_FALLBACK=$VERIFY_FALLBACK instead"
+    VERIFY_MODE=$VERIFY_FALLBACK
+fi
+case "$VERIFY_MODE" in
+actions)
+    # Upstream's own workflows, run by GitHub Actions on the fork for this verification only:
+    # tools/actions_verify.py enables Actions, disables every other workflow, and disables Actions
+    # again. The merge preview is pushed (while Actions are still off) as verify/BRANCH.
+    WHERE="by GitHub Actions on $FORK"
+    tree=$(head -n 1 "$BDIR/merge-tree.txt")
+    PREVIEW_SHA=$(repo_git commit-tree "$tree" -p "$UPSTREAM_SHA" -p "$HEAD_SHA" \
+        -m "Merge preview of $BRANCH with upstream $BASE_BRANCH") || fail "could not create the merge preview commit"
+    VERIFY_UPSTREAM_SHA=$UPSTREAM_SHA
+    VREF="verify/$PUSH_BRANCH"
+    repo_git push -q origin "$PREVIEW_SHA:refs/heads/$VREF" 2>> "$ITER_LOG" || fail "could not push $VREF to the fork"
+    cleanup_actions() {
+        python3 "$LOOP_DIR/tools/actions_verify.py" disable "$FORK" 2>> "$ITER_LOG" || log "warning: could not disable Actions on $FORK"
+        repo_git push -q origin --delete "$VREF" 2>/dev/null || true
+    }
+    trap 'cleanup_actions; cleanup_tmp; publish_dashboard $$' EXIT
+    log "verifying merge ${PREVIEW_SHA:0:9} (upstream ${UPSTREAM_SHA:0:9} + batch) $WHERE: ${VERIFY_WORKFLOWS}"
+    [[ "$SLOW_TIER" == skip ]] || log "note: upstream's workflows do not run the slow tier ($SLOW_REASON)"
+    # shellcheck disable=SC2086
+    VERDICT=$(python3 "$LOOP_DIR/tools/actions_verify.py" run "$FORK" "$UPSTREAM" "$VREF" "$PREVIEW_SHA" "$UPSTREAM_SHA" \
+        "$VERIFY_TIMEOUT_MIN" "$BDIR/VERIFY.json" "$BDIR/VERIFY.md" $VERIFY_WORKFLOWS 2>> "$ITER_LOG") \
+        || fail "the GitHub Actions verification did not complete (see $ITER_LOG)"
+    ;;
 local)
     # On this machine, in a fresh clone under work/ (never in repo/, whose build the loop uses).
     # The loop is stopped while a batch is verified; the watchdog (tools/watchdog.py) stays up
@@ -310,7 +340,7 @@ ripper)
     fi
     rm -f "$BDIR/ripper.pending" "$BDIR/rerun.pending"
     ;;
-*) fail "VERIFY_ON must be local or ripper, not '$VERIFY_ON'" ;;
+*) fail "VERIFY_ON and VERIFY_FALLBACK must be local, ripper, or actions, not '$VERIFY_MODE'" ;;
 esac
 [[ "$VERDICT" == pass ]] || fail "verification $WHERE failed: $(jq -r '[.steps[] | select(.status == "fail") | .name] | join(", ")' "$BDIR/VERIFY.json") (see $BDIR/VERIFY.md and $BDIR/verify.log)"
 log "verification $WHERE passed"

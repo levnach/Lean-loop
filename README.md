@@ -147,6 +147,14 @@ triggers submission immediately, even below five.
    to five times. It reuses the remote job and logs only when the fork
    batch and upstream revisions still match. A real verification failure
    still blocks submission.
+   If ripper does not answer even after waking, `VERIFY_FALLBACK` decides
+   (2026-12-21): `actions` (default) runs upstream's own `VERIFY_WORKFLOWS`
+   (`ci.yml`, `lean-proofs.yml`) by GitHub Actions on the fork, on the merge
+   preview pushed as `verify/BRANCH`. `tools/actions_verify.py` enables
+   Actions only for that run, disables every other workflow first, and
+   disables Actions again. A job that also failed in upstream's latest
+   `master` run of the workflow is accepted with a note. Actions do not run
+   the slow tier. `VERIFY_ON=actions` uses this route without trying ripper.
 3. **Description** by the `upstream_writer` agent, in the style of the
    previous one; the driver inserts the verification table.
 4. **Pull request** from the fork's branch to `Z3Prover/z3`, recorded in
