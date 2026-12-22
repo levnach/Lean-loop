@@ -19,9 +19,12 @@
 # Failures stop before the PR is opened; exit 75 means the runner can retry a remote interruption.
 # Never checks out anything in repo/.
 #
-# usage: upstream.sh [--cpp-pr N] [--reason TEXT] [--dry-run]
+# usage: upstream.sh [--cpp-pr N] [--reason TEXT] [--no-verify TEXT] [--dry-run]
 #   --dry-run: verify and write the description, but neither push the branch nor open the PR
 #              (the merge preview is then built from a temporary branch, deleted after).
+#   --no-verify TEXT: skip step 3; VERIFY.md says why (TEXT, Markdown) and that the PR's own CI
+#              is its verification. Only on the user's request (since 2026-12-22, when ripper was
+#              down and the fork's macOS jobs got no GitHub-hosted runner).
 set -euo pipefail
 
 LOOP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -34,13 +37,14 @@ Z3TEST_DIR="$LOOP_DIR/z3test"
 STATE_DIR="$LOOP_DIR/state"
 BUILD_DIR="$REPO_DIR/build"
 
-CPP_PR="" REASON="" DRY_RUN=0
+CPP_PR="" REASON="" DRY_RUN=0 NO_VERIFY=""
 while (( $# )); do
     case "$1" in
         --cpp-pr) CPP_PR="$2"; shift 2 ;;
         --reason) REASON="$2"; shift 2 ;;
+        --no-verify) NO_VERIFY="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -140,7 +144,7 @@ fi
 BRANCH="lean-certificates-$(date +%Y%m%d)"
 UPSTREAM_SHA=$(repo_git rev-parse "upstream/$BASE_BRANCH")
 RESUME_REMOTE=0
-if [[ "$VERIFY_ON" == ripper ]] && (( ! DRY_RUN )); then
+if [[ "$VERIFY_ON" == ripper && -z "$NO_VERIFY" ]] && (( ! DRY_RUN )); then
     for marker in "$STATE_DIR"/upstream/*/ripper.pending; do
         [[ -f "$marker" ]] || continue
         candidate=$(basename "$(dirname "$marker")")
@@ -215,11 +219,27 @@ EOF2
 }
 BATCH_NAME="lean-batch-${BRANCH#lean-certificates-}"
 VERIFY_MODE=$VERIFY_ON
+[[ -z "$NO_VERIFY" ]] || VERIFY_MODE=none
 if [[ "$VERIFY_MODE" == ripper ]] && (( ! RESUME_REMOTE )) && [[ -n "${VERIFY_FALLBACK:-}" ]] && ! ripper_up; then
     log "ripper ($RIPPER_HOST) is not reachable; verifying with VERIFY_FALLBACK=$VERIFY_FALLBACK instead"
     VERIFY_MODE=$VERIFY_FALLBACK
 fi
 case "$VERIFY_MODE" in
+none)
+    # --no-verify: nothing runs before submission; the PR's own CI is the verification.
+    WHERE="by this PR's CI only"
+    tree=$(head -n 1 "$BDIR/merge-tree.txt")
+    PREVIEW_SHA=$(repo_git commit-tree "$tree" -p "$UPSTREAM_SHA" -p "$HEAD_SHA" \
+        -m "Merge preview of $BRANCH with upstream $BASE_BRANCH") || fail "could not create the merge preview commit"
+    VERIFY_UPSTREAM_SHA=$UPSTREAM_SHA
+    log "not verifying before submission (--no-verify): $NO_VERIFY"
+    jq -n --arg how "$NO_VERIFY" --arg head "$PREVIEW_SHA" --arg upstream "$UPSTREAM_SHA" \
+        '{verdict: "unverified", rerun: [], head: $head, upstream: $upstream,
+          platform: "none before submission: this PR'"'"'s own CI is its verification", how: $how,
+          steps: [], skipped_steps: []}' > "$BDIR/VERIFY.json"
+    printf 'Not verified before submission: %s\n\nThis PR'"'"'s own CI is its verification.\n' "$NO_VERIFY" > "$BDIR/VERIFY.md"
+    VERDICT=pass
+    ;;
 actions)
     # Upstream's own workflows, run by GitHub Actions on the fork for this verification only:
     # tools/actions_verify.py enables Actions, disables every other workflow, and disables Actions
@@ -343,7 +363,7 @@ ripper)
 *) fail "VERIFY_ON and VERIFY_FALLBACK must be local, ripper, or actions, not '$VERIFY_MODE'" ;;
 esac
 [[ "$VERDICT" == pass ]] || fail "verification $WHERE failed: $(jq -r '[.steps[] | select(.status == "fail") | .name] | join(", ")' "$BDIR/VERIFY.json") (see $BDIR/VERIFY.md and $BDIR/verify.log)"
-log "verification $WHERE passed"
+[[ "$VERIFY_MODE" == none ]] || log "verification $WHERE passed"
 
 # --- 4. Title and description ------------------------------------------------------------------
 for pr in "${FORK_PRS[@]}"; do
@@ -367,6 +387,7 @@ fi
 BATCH_CPP_PR=${CPP_PR:+#$CPP_PR}; BATCH_CPP_PR=${BATCH_CPP_PR:-none}
 BATCH_REASON=${REASON:-"the loop was asked to submit the batch"}
 MERGE_NOTE="the branch is upstream \`${BASE_SHA:0:9}\` plus the batch; it was verified merged with upstream \`$BASE_BRANCH\` \`${VERIFY_UPSTREAM_SHA:0:9}\` (merge \`${PREVIEW_SHA:0:9}\`), and the merge is conflict-free; $overlap_note."
+[[ "$VERIFY_MODE" != none ]] || MERGE_NOTE="the branch is upstream \`${BASE_SHA:0:9}\` plus the batch; it merges with upstream \`$BASE_BRANCH\` \`${UPSTREAM_SHA:0:9}\` without conflicts; $overlap_note. It was not verified before submission (VERIFY.md says why); this PR's CI is its verification."
 export REPO_DIR="$WORKTREE" ITER_DIR BUILD_DIR STATE_DIR Z3TEST_DIR BASE_BRANCH FORK UPSTREAM PAGES_URL BUILD_JOBS \
     BATCH_BRANCH BATCH_HEAD BATCH_FORK_PRS BATCH_CPP_PR BATCH_REASON MERGE_NOTE STYLE_EXAMPLE
 run_agent upstream_writer || log "upstream_writer exited with an error; checking what it wrote"

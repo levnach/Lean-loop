@@ -195,6 +195,33 @@ fi
         self.assertFalse((batch / "ripper.pending").exists())
         self.assertFalse((self.root / "state/UPSTREAM_PR").exists())
 
+    def test_no_verify_runs_nothing_and_says_the_pr_ci_verifies(self):
+        self.commit("change (#1)")
+        self.git("push", "-q", "origin", "master")
+        shutil.copyfile(ROOT / "upstream.sh", self.root / "upstream.sh")
+        shutil.copyfile(ROOT / "tools" / "render_prompt.py", self.root / "tools" / "render_prompt.py")
+        (self.root / "prompts").mkdir()
+        shutil.copyfile(ROOT / "prompts" / "upstream_writer.md", self.root / "prompts" / "upstream_writer.md")
+        for name in ("ssh", "scp"):
+            self.script(f"bin/{name}", f"echo 'unexpected {name}' >&2; exit 1")
+        self.script("bin/gh", """[[ "$1 $2 $3 $4" == "-R levnach/z3 pr view" ]] || { echo "unexpected gh $*" >&2; exit 1; }
+echo "## levnach/z3#1: change"
+""")
+        self.script("bin/claude", """dir=$(grep -o '/[^ ]*/UPSTREAM_TITLE.txt' | head -n 1 | xargs dirname)
+echo 'Batch title' > "$dir/UPSTREAM_TITLE.txt"
+printf '## Verification\\n\\n<!-- VERIFICATION -->\\n' > "$dir/UPSTREAM_BODY.md"
+echo '{"type": "result", "result": "ok"}'
+""")
+        result = subprocess.run(["bash", "upstream.sh", "--no-verify", "ripper is down", "--dry-run"],
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        batch = next((self.root / "state/upstream").iterdir())
+        self.assertEqual(json.loads((batch / "VERIFY.json").read_text())["verdict"], "unverified")
+        body = (batch / "PR_BODY.md").read_text()
+        self.assertIn("Not verified before submission: ripper is down", body)
+        self.assertIn("this PR's CI is its verification",
+                      (batch / "upstream_writer.prompt.md").read_text())
+
     def test_squash_merged_batch_is_not_submitted_again(self):
         for n in range(1, 6):
             self.commit(f"fork change (#{n})")

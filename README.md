@@ -167,6 +167,10 @@ commits). Batch artifacts: `state/upstream/<branch>/` (verification log and
 table, fork PR texts, description, `upstream.log`); runner log
 `logs/run_until_upstream.log`, batch output `logs/upstream.out`.
 `./upstream.sh --dry-run` runs a batch without pushing it or opening the PR.
+`./upstream.sh --no-verify TEXT` (only on the user's request, 2026-12-22) skips
+step 2's verification: `VERIFY.json` has verdict `unverified`, `VERIFY.md`
+gives TEXT as the reason, and the description says that the PR's own CI is
+its verification.
 
 ## Running
 
