@@ -43,11 +43,17 @@ fork_batch_prs() {
 }
 
 # True when every change on REF is already upstream, for example after its batch was merged as one
-# squash commit: merging REF into upstream/BASE_BRANCH then yields upstream's own tree.
+# squash commit: merging REF into that squash commit yields the squash commit's own tree. Every
+# first-parent upstream commit since the merge base is tried, not only the tip, because later
+# upstream commits may edit the batch's files and make the merge with the tip conflict.
 fork_merged_upstream() {  # ref
-    local merged
-    merged=$(repo_git merge-tree --write-tree "upstream/$BASE_BRANCH" "$1" 2>/dev/null) || return 1
-    [[ "$merged" == "$(repo_git rev-parse "upstream/$BASE_BRANCH^{tree}")" ]]
+    local base commit merged
+    base=$(repo_git merge-base "upstream/$BASE_BRANCH" "$1") || return 1
+    for commit in "upstream/$BASE_BRANCH" $(repo_git rev-list --first-parent "$base..upstream/$BASE_BRANCH"); do
+        merged=$(repo_git merge-tree --write-tree "$commit" "$1" 2>/dev/null) || continue
+        [[ "$merged" == "$(repo_git rev-parse "$commit^{tree}")" ]] && return 0
+    done
+    return 1
 }
 
 cpp_changed_files() {

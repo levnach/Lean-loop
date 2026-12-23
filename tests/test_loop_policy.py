@@ -284,6 +284,16 @@ class SyncForkMaster(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "upstream/master"))
         self.assertEqual(self.git("rev-parse", "origin/master"), self.git("rev-parse", "upstream/master"))
 
+    def test_squash_merged_batch_resets_after_a_later_upstream_edit_of_its_files(self):
+        up = self.root / "up"
+        self.commit(up, "c.txt", "c2\n", "upstream edits a batch file")
+        self.git("push", "-q", "origin", "master", cwd=up)
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("AGENT", result.stdout)
+        self.assertIn("resetting it to upstream/master", result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "upstream/master"))
+
     def test_fork_with_its_own_change_is_still_rebased(self):
         self.commit(self.clone, "e.txt", "e\n", "fork PR (#3)")
         self.git("push", "-q", "origin", "master")
