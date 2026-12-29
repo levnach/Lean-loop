@@ -75,16 +75,29 @@ source (`src/ast/normal_forms/nnf.cpp`) has more paths, for example `and`, `or`,
 arena does not accept in an input. The first suite round has to settle which are
 reachable.
 
+## Decision: `z3check` reads legacy proof objects
+
+Decided on 2026-12-29. The Python scripts are on their way out, and `z3check` reads
+clause logs only, so without this the 44 legacy rules would lose their only Lean
+checker. Coverage rounds now rank those rules as gaps, in this order:
+
+1. Propositional, equality and arithmetic rules that the scripts accept today.
+2. `quant-inst` and `quant-intro`, which need quantified formulas in the checker
+   and in its soundness proof.
+3. `nnf-pos`, `nnf-neg` and `sk`. Their `~` steps preserve satisfiability only, so
+   the soundness proof has to extend the model with the Skolem functions.
+
+`rewrite` steps do not say which rewrite Z3 used. That rule grows case by case from
+its suite. `nnf-pos` and `nnf-neg` therefore stay unsupported until the third stage.
+
 ## Still open
 
 1. **Supporting these rules in Lean.** More tests will show the gap, not close
-   it. `nnf-pos`, `nnf-neg` and `sk` prove equisatisfiability (`~`), while the Lean
-   scripts state equivalences only. The scripts are frozen, and `z3check` does not
-   read these steps. Someone has to decide whether `z3check` should read the
-   legacy proof object or the scripts should be reopened for quantifiers.
+   it. See the next section for the decision; the work itself is ahead.
 2. **The page Nikolaj used.** `z3prover.github.io/coz3/lean-arena.html` is generated
-   by `scripts/lean_arena_page.py` in the Z3 repository. Its dots need links, and its
-   "passed" column needs the distinction above. That takes a Z3 pull request.
+   in the Z3 repository. The change that links its rules and dots to the tests, and
+   says "as expected" instead of "passed", is made on the fork. It shows on that
+   page after the next upstream batch and nightly run.
 3. **Solver options in tests.** Paths that need `nnf.mode` require a change to the
    arena runner in the Z3 repository.
 4. **Pace.** 73 of 78 rules are below the minimum. At 3 rules per suite round that

@@ -12,6 +12,8 @@ Review the change as a demanding maintainer of a proof-checking toolchain. Verif
 
 Assigned focus: **{{PR_FOCUS}}**. For `suite`, the change adds tests for whole inference rules and regenerates the report; its pinned tests pass on the base build by design. Check instead that each formula takes the code path its description names, that no two tests of a rule take the same path, that {{ITER_DIR}}/SUITE_EXHAUSTED.txt (if present) misses no reachable path in the emitting functions, and that nothing calls a rule supported when no checker accepts it. A duplicate path or a wrong exhaustion claim is a major finding.
 
+For a legacy proof rule on the verified route, check that every original assertion of the proof object is matched against the input, that `~` is never used as an equivalence, that hypotheses are discharged only by their `lemma`, and that a rule without a translation is rejected rather than skipped.
+
 Priorities:
 1. Trust boundary and soundness: could the change make Lean accept something Z3 did not prove, or accept a tampered certificate? Look for `sorry`, new axioms, widened `trust`, hints treated as facts, checks removed or made optional, Lean theorems whose hypotheses no longer match the original assertions.
 2. Correctness of the Python, C++, and Lean logic, including error paths and rejection of unsupported inputs.

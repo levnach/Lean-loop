@@ -33,7 +33,7 @@ class FocusCadence(unittest.TestCase):
 
 
 class ArenaPriorities(unittest.TestCase):
-    def test_only_z3check_gaps_ranked_parity_first_after_soundness(self):
+    def test_z3check_gaps_ranked_with_legacy_proof_rules_in_stages(self):
         rows = [
             {"key": "rewrite", "status": "UNSUPPORTED", "verified": "N/A", "classes": []},
             {"key": "log rup", "status": "ACCEPT", "verified": "PARTIAL", "classes": [
@@ -43,6 +43,11 @@ class ArenaPriorities(unittest.TestCase):
             {"key": "log cut", "status": "NO CASE", "verified": "NO CASE", "classes": []},
             {"key": "log array", "status": "ACCEPT", "verified": "UNSUPPORTED", "classes": []},
             {"key": "symmetry", "status": "UNSOUND", "verified": "N/A", "classes": []},
+            {"key": "mp", "status": "PARTIAL", "verified": "N/A", "classes": [
+                {"kind": "via rewrite", "status": "ACCEPT", "verified": "N/A"},
+            ]},
+            {"key": "nnf-pos", "group": "Quantifiers", "status": "UNSUPPORTED", "verified": "N/A", "classes": []},
+            {"key": "goal", "status": "NO CASE", "verified": "N/A", "classes": []},
         ]
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/arena_priorities.py")],
@@ -53,7 +58,11 @@ class ArenaPriorities(unittest.TestCase):
             [
                 "- `symmetry`: scripts UNSOUND",
                 "- `log array`: z3check UNSUPPORTED",
+                "- `mp` / `via rewrite`: z3check NOT READ (legacy proof object)",
                 "- `log rup` / `wide`: z3check PARTIAL",
+                "- `rewrite`: z3check NOT READ (legacy proof object)",
+                "- `nnf-pos`: z3check NOT READ (legacy proof object)",
+                "- `goal`: z3check NOT READ (legacy proof object)",
                 "- `log cut`: z3check NO CASE",
             ],
         )

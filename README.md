@@ -34,6 +34,8 @@ its formula and a link. The reasons are in `unit-test-approach.md`.
    Python scripts route is frozen on the way to its removal. Soundness defects
    come first, then parity gaps (classes the scripts accept and `z3check`
    does not), other `z3check` gaps, and `z3check` rules without a case.
+   Since 2026-12-29 the legacy proof rules, which `z3check` does not read yet,
+   are ranked as gaps too, in stages.
    The test generator reproduces the selected gap on the base build before
    pinning it. Incremental Release build of z3 with Python bindings in
    `repo/build`, plus the Lean project (`scripts/check_lean.sh`); z3test is

@@ -33,7 +33,9 @@ python3 "$LOOP_DIR/tools/make_dashboard.py" "$LOOP_DIR" "$PAGES_DIR/dashboard.ht
 mkdir -p "$PAGES_DIR/lean-arena"
 git -C "$LOOP_DIR/repo" show "${ARENA_REF:-origin/master}:doc/lean-arena/progress.html" \
     > "$PAGES_DIR/lean-arena/progress.html.new" 2>/dev/null \
-    && mv "$PAGES_DIR/lean-arena/progress.html.new" "$PAGES_DIR/lean-arena/progress.html" \
+    && sed "s#github.com/$UPSTREAM/tree/master/lean/python/data/arena#github.com/$FORK/tree/$BASE_BRANCH/lean/python/data/arena#g" \
+        "$PAGES_DIR/lean-arena/progress.html.new" > "$PAGES_DIR/lean-arena/progress.html" \
+    && rm -f "$PAGES_DIR/lean-arena/progress.html.new" \
     || rm -f "$PAGES_DIR/lean-arena/progress.html.new"
 # Every unit test by rule, with its formula and a link to its directory.
 python3 "$LOOP_DIR/tools/make_rule_tests.py" "$LOOP_DIR" "$PAGES_DIR/lean-arena/tests.html" \
