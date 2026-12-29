@@ -216,6 +216,7 @@ if arena:
 else:
     rules = "<p>No Lean Arena results found at %s.</p>" % html.escape(ARENA_REF)
 arena_page = (PAGES_URL.rstrip("/") + "/lean-arena/progress.html") if PAGES_URL else "lean-arena/progress.html"
+tests_page = arena_page.replace("progress.html", "tests.html")
 
 reports = (PAGES_URL.rstrip("/") + "/") if PAGES_URL else "index.html"
 doc = f"""<!DOCTYPE html>
@@ -253,7 +254,7 @@ happens to use. The <a href="{html.escape(arena_page, True)}">Lean Arena</a> lis
 (the legacy proof object's rules and the clause log's, down to sub-rules such as a Tseitin gate or an
 arithmetic hint); each rule has its own unit tests, one directory each holding a small SMT-LIB input that
 makes Z3 use the rule and what the test expects, and each test checks the rule's steps in that input on
-their own.</p>
+their own. <a href="{html.escape(tests_page, True)}">All tests by rule</a>, with their formulas and links.</p>
 {rules}
 
 {"".join(sections)}

@@ -12,15 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FocusCadence(unittest.TestCase):
-    def test_every_third_distinct_completed_fork_pr(self):
+    def test_distinct_completed_fork_prs_rotate_the_focus(self):
         with tempfile.TemporaryDirectory() as state:
             history = Path(state) / "HISTORY.md"
             rows = ""
             for iteration, pr, focus in [
-                ("1", "failed", "coverage"), ("2", "1", "coverage"),
-                ("upstream", "20", "coverage"), ("2", "1", "coverage"),
+                ("1", "failed", "coverage"), ("2", "1", "suite"),
+                ("upstream", "20", "suite"), ("2", "1", "suite"),
                 ("3", "4", "scale"), ("4", "failed", "scale"),
-                ("5", "6", "coverage"), ("6", "7", "coverage"), ("7", "8", "scale"),
+                ("5", "6", "coverage"), ("6", "7", "suite"), ("7", "8", "scale"),
             ]:
                 link = "failed" if pr == "failed" else f"[#{pr}](https://github.com/levnach/z3/pull/{pr})"
                 rows += f"| {iteration} | date | {link} | not merged | stopped at C++ PR | |\n"

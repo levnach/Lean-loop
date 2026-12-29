@@ -32,7 +32,7 @@ next_pr_focus() {
             sub(/[^0-9].*/, "", number)
             if (number != "" && !seen[number]++) count++
         }
-        END { print ((count + 1) % 3 == 0 ? "scale" : "coverage") }
+        END { split("coverage suite scale", focus, " "); print focus[count % 3 + 1] }
     ' "$STATE_DIR/HISTORY.md"
 }
 
@@ -319,6 +319,11 @@ check_pinned_tests() {
     return $ok
 }
 
+rule_suites() {
+    RULE_SUITE_MIN="$RULE_SUITE_MIN" RULE_SUITE_RULES="$RULE_SUITE_RULES" RULE_SUITE_FIRST="$RULE_SUITE_FIRST" \
+        python3 "$LOOP_DIR/tools/rule_suites.py" "$@"
+}
+
 # validate_test_generator: the test generator's round is usable when it committed something,
 # touched only test paths, wrote TESTS.md and a valid PINNED_TESTS.txt, and every pinned test
 # fails on the current (base) build. Prints the reason and returns 1 otherwise.
@@ -328,6 +333,16 @@ validate_test_generator() {
     [[ -s "$ITER_DIR/TESTS.md" ]] || { echo "no TESTS.md"; return 1; }
     bad=$(repo_git diff --name-only "$BASE_SHA" HEAD | grep -Ev "$(test_generator_paths)" || true)
     [[ -z "$bad" ]] || { echo "changed files outside the test paths: $(echo "$bad" | tr '\n' ' ')"; return 1; }
+    if [[ "${PR_FOCUS:-}" == suite ]]; then
+        # A suite round documents a rule rather than a gap: its new tests must reach their rule and
+        # pass on the base build, and the driver lists them itself.
+        list=$(rule_suites check "$REPO_DIR" "$(tools_dir)" "$BASE_SHA" "$ITER_DIR/SUITE_EXHAUSTED.txt") \
+            || { echo "$list"; return 1; }
+        printf '%s\n' "$list" > "$ITER_DIR/PINNED_TESTS.accepted.txt"
+        check_pinned_tests pass base \
+            || { echo "not every new suite test passes on the base build (see $ITER_DIR/PINNED_base.md)"; return 1; }
+        return 0
+    fi
     list=$(read_pinned_tests "$ITER_DIR/PINNED_TESTS.txt") || { echo "$list"; return 1; }
     printf '%s\n' "$list" > "$ITER_DIR/PINNED_TESTS.accepted.txt"
     check_pinned_tests fail base \

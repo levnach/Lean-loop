@@ -36,6 +36,8 @@ if os.path.exists(os.path.join(pages, "dashboard.html")):
 if os.path.exists(os.path.join(pages, "lean-arena", "progress.html")):
     overview += ('<p>Proof rules one step at a time: <a href="lean-arena/progress.html">Lean Arena</a> '
                  '(hover a point or a unit test)</p>')
+if os.path.exists(os.path.join(pages, "lean-arena", "tests.html")):
+    overview += '<p>Every unit test and its formula: <a href="lean-arena/tests.html">tests by inference rule</a></p>'
 if os.path.exists(os.path.join(pages, "reports", "lean-overview.html")):
     overview += '<p>Project overview: <a href="reports/lean-overview.html">Certifying Z3 unsat results with Lean</a></p>'
 

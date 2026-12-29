@@ -21,7 +21,8 @@ STATE_DIR="$LOOP_DIR/state"
 BUILD_DIR="$REPO_DIR/build"
 AGENT_ALLOWED_TOOLS+=",Bash($BUILD_DIR/z3:*),Bash($BUILD_DIR/test-z3:*),Bash($REPO_DIR/scripts/check_lean.sh:*)"
 export LOOP_DIR REPO_DIR Z3TEST_DIR PAGES_DIR STATE_DIR BUILD_DIR BUILD_JOBS FORK UPSTREAM BASE_BRANCH \
-       LEAN_MEM_LIMIT_MB LEAN_TIME_LIMIT_MIN Z3_MEM_LIMIT_MB Z3_TIME_LIMIT_MIN PINNED_TESTS_MAX PINNED_TEST_TIMEOUT_MIN MAX_TEST_MIN
+       LEAN_MEM_LIMIT_MB LEAN_TIME_LIMIT_MIN Z3_MEM_LIMIT_MB Z3_TIME_LIMIT_MIN PINNED_TESTS_MAX PINNED_TEST_TIMEOUT_MIN MAX_TEST_MIN \
+       RULE_SUITE_MIN RULE_SUITE_RULES
 mkdir -p "$STATE_DIR" "$LOOP_DIR/logs"
 
 ITERATIONS=1
@@ -93,6 +94,10 @@ run_iteration() {
         python3 "$LOOP_DIR/tools/arena_priorities.py" > "$ITER_DIR/RULE_PRIORITIES.md" 2>> "$ITER_LOG"; then
         fail_iteration "could not analyze Lean Arena results at $BASE_SHA (see $ITER_LOG)"; return 1
     fi
+    if ! repo_git show "$BASE_SHA:lean/arena/results.json" | \
+        rule_suites rank "$STATE_DIR" > "$ITER_DIR/RULE_SUITES.md" 2>> "$ITER_LOG"; then
+        fail_iteration "could not rank the rule suites at $BASE_SHA (see $ITER_DIR/RULE_SUITES.md)"; return 1
+    fi
     git -C "$Z3TEST_DIR" pull -q --ff-only || log "warning: z3test update failed"
     (( SKIP_BUILD )) || build_z3
 
@@ -109,7 +114,7 @@ run_iteration() {
     # changed nothing but tests and every test it lists fails on the base build.
     local attempt reason=""
     TEST_RETRY_NOTE=""
-    rm -f "$ITER_DIR/TESTS.md" "$ITER_DIR/PINNED_TESTS.txt" "$ITER_DIR/PINNED_TESTS.accepted.txt"
+    rm -f "$ITER_DIR/TESTS.md" "$ITER_DIR/PINNED_TESTS.txt" "$ITER_DIR/PINNED_TESTS.accepted.txt" "$ITER_DIR/SUITE_EXHAUSTED.txt"
     for attempt in 1 2; do
         export TEST_RETRY_NOTE
         run_agent test_generator || log "test generator exited with an error; checking what it produced"
@@ -118,13 +123,13 @@ run_iteration() {
         log "test generator attempt $attempt rejected: $reason"
         mv "$ITER_DIR/test_generator.stream.log" "$ITER_DIR/test_generator.attempt$attempt.stream.log" 2>/dev/null || true
         repo_git reset -q --hard "$BASE_SHA"
-        rm -f "$ITER_DIR/TESTS.md" "$ITER_DIR/PINNED_TESTS.txt" "$ITER_DIR/PINNED_TESTS.accepted.txt"
+        rm -f "$ITER_DIR/TESTS.md" "$ITER_DIR/PINNED_TESTS.txt" "$ITER_DIR/PINNED_TESTS.accepted.txt" "$ITER_DIR/SUITE_EXHAUSTED.txt"
         (( attempt == 2 )) && { fail_iteration "test generator rejected twice: $reason"; return 1; }
         TEST_RETRY_NOTE="NOTE: the driver rejected a previous attempt of this iteration: $reason. Its transcript is $ITER_DIR/test_generator.attempt$attempt.stream.log and the branch was reset to $BASE_SHA."
     done
     TESTS_SHA=$(repo_git rev-parse HEAD)
     export TESTS_SHA
-    log "pinned $(wc -l < "$ITER_DIR/PINNED_TESTS.accepted.txt" | tr -d ' ') failing test(s) at $(repo_git rev-parse --short HEAD): $(head -n 1 "$ITER_DIR/TESTS.md")"
+    log "pinned $(wc -l < "$ITER_DIR/PINNED_TESTS.accepted.txt" | tr -d ' ') test(s) at $(repo_git rev-parse --short HEAD): $(head -n 1 "$ITER_DIR/TESTS.md")"
 
     # 2. Implement.
     run_agent implementer || log "implementer exited with an error; checking what it produced"

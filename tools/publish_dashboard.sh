@@ -35,6 +35,9 @@ git -C "$LOOP_DIR/repo" show "${ARENA_REF:-origin/master}:doc/lean-arena/progres
     > "$PAGES_DIR/lean-arena/progress.html.new" 2>/dev/null \
     && mv "$PAGES_DIR/lean-arena/progress.html.new" "$PAGES_DIR/lean-arena/progress.html" \
     || rm -f "$PAGES_DIR/lean-arena/progress.html.new"
+# Every unit test by rule, with its formula and a link to its directory.
+python3 "$LOOP_DIR/tools/make_rule_tests.py" "$LOOP_DIR" "$PAGES_DIR/lean-arena/tests.html" \
+    || echo "warning: lean-arena/tests.html was not updated" >&2
 python3 "$LOOP_DIR/tools/make_index.py" "$PAGES_DIR" || exit 1
 git -C "$PAGES_DIR" add dashboard.html index.html lean-arena || exit 1
 git -C "$PAGES_DIR" diff --cached --quiet && exit 0

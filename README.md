@@ -3,14 +3,25 @@
 An unattended loop that improves Z3's native proof certificates and their Lean
 verification in the fork `levnach/z3`, one pull request per iteration.
 
-Every third completed loop PR targets efficiency and scale. `next_pr_focus`
+Completed loop PRs rotate through three focuses: `coverage` (close a gap),
+`suite` (fill rule directories with tests) and `scale` (efficiency). `next_pr_focus`
 counts distinct fork PRs in `state/HISTORY.md`, including ready C++ stops,
 not failures, retries or upstream batches. On `scale` rounds the generator
 finds a slow `z3test/regressions/smtlib-sample` benchmark, measures the
 bottleneck and pins a deterministic cost bound on a reduced example.
 The implementer repeats the measurement under the same limits, updates
-`state/SCALE.md` and reports before/after results for the PR. The other
-two rounds prioritize inference-rule coverage in `z3check`.
+`state/SCALE.md` and reports before/after results for the PR. `coverage`
+rounds prioritize inference-rule coverage in `z3check`.
+
+On `suite` rounds the generator takes up to `RULE_SUITE_RULES` rules from
+`state/iter-NNN/RULE_SUITES.md` and brings each rule's directory,
+`lean/python/data/arena/rules/SLUG/`, to at least `RULE_SUITE_MIN` small
+formulas, one per code path that emits the rule. `tools/rule_suites.py`
+ranks the rules and checks the round. The new tests must pass on the base
+build; a test of an unsupported rule records the gap. A rule with fewer
+paths is listed with a reason in `SUITE_EXHAUSTED.txt`. The published page
+`lean-arena/tests.html` (`tools/make_rule_tests.py`) shows every test with
+its formula and a link. The reasons are in `unit-test-approach.md`.
 
 ## One iteration
 
